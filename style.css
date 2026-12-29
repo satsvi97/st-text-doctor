@@ -1,0 +1,182 @@
+/* ST Text Doctor — подсветка, попап, плашка */
+
+.std-hl {
+    cursor: pointer;
+    border-bottom: 1px dashed currentColor;
+    border-radius: 2px;
+    padding: 0 1px;
+    transition: background-color 120ms ease;
+}
+
+.std-hl-latin-word {
+    background: rgba(226, 168, 62, 0.18);
+    border-bottom-color: rgba(226, 168, 62, 0.85);
+}
+
+.std-hl-foreign-script {
+    background: rgba(214, 84, 84, 0.16);
+    border-bottom-color: rgba(214, 84, 84, 0.85);
+}
+
+.std-hl:hover {
+    background: rgba(226, 168, 62, 0.36);
+}
+
+.std-hl-foreign-script:hover {
+    background: rgba(214, 84, 84, 0.32);
+}
+
+/* попап */
+.std-popup {
+    position: absolute;
+    z-index: 4000;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 132px;
+    padding: 4px;
+    border-radius: 8px;
+    background: var(--SmartThemeBlurTintColor, #23212a);
+    border: 1px solid var(--SmartThemeBorderColor, #4a4657);
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+    backdrop-filter: blur(8px);
+}
+
+.std-popup-head {
+    padding: 4px 8px 6px;
+    font-size: 0.82em;
+    opacity: 0.7;
+    border-bottom: 1px solid var(--SmartThemeBorderColor, #3a3644);
+    max-width: 260px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.std-popup-btn {
+    display: block;
+    width: 100%;
+    padding: 6px 10px;
+    text-align: left;
+    font: inherit;
+    font-size: 0.92em;
+    color: var(--SmartThemeBodyColor, #e6e2ee);
+    background: transparent;
+    border: 0;
+    border-radius: 5px;
+    cursor: pointer;
+}
+
+.std-popup-btn:hover:not(:disabled) {
+    background: rgba(255, 255, 255, 0.09);
+}
+
+.std-popup-btn:disabled {
+    opacity: 0.45;
+    cursor: default;
+}
+
+/* плашка под сообщением */
+.std-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-top: 6px;
+    padding: 4px 8px;
+    border-radius: 6px;
+    font-size: 0.8em;
+    line-height: 1.4;
+    background: rgba(226, 168, 62, 0.10);
+    border-left: 2px solid rgba(226, 168, 62, 0.75);
+    opacity: 0.9;
+}
+
+.std-bar-label {
+    flex: 1 1 220px;
+    opacity: 0.85;
+}
+
+.std-bar-btn {
+    padding: 2px 8px;
+    font: inherit;
+    font-size: 0.95em;
+    color: inherit;
+    background: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 5px;
+    cursor: pointer;
+}
+
+.std-bar-btn:hover {
+    background: rgba(255, 255, 255, 0.14);
+}
+
+/* панель настроек */
+.std-panel .std-label {
+    display: block;
+    margin-top: 8px;
+    font-weight: 600;
+    font-size: 0.9em;
+}
+
+.std-panel .std-hint {
+    display: block;
+    margin-top: 4px;
+    font-size: 0.78em;
+    opacity: 0.62;
+    line-height: 1.35;
+}
+
+.std-panel .std-hr {
+    margin: 10px 0;
+    border: 0;
+    border-top: 1px solid var(--SmartThemeBorderColor, #3a3644);
+    opacity: 0.5;
+}
+
+.std-panel .std-row {
+    display: flex;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+.std-log {
+    margin-top: 8px;
+    padding: 6px 8px;
+    max-height: 130px;
+    overflow-y: auto;
+    font-size: 0.78em;
+    line-height: 1.45;
+    border-radius: 6px;
+    background: rgba(0, 0, 0, 0.18);
+    opacity: 0.85;
+}
+
+.std-log-line {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.std-test-out {
+    margin-top: 8px;
+    padding: 8px;
+    max-height: 240px;
+    overflow: auto;
+    font-size: 0.8em;
+    line-height: 1.45;
+    white-space: pre-wrap;
+    word-break: break-word;
+    border-radius: 6px;
+    background: rgba(0, 0, 0, 0.18);
+    opacity: 0.9;
+}
+
+.std-test-out:empty {
+    display: none;
+}
+
+.std-title {
+    letter-spacing: 0.02em;
+}

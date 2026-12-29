@@ -1,0 +1,70 @@
+<div class="std-panel inline-drawer">
+    <div class="inline-drawer-toggle inline-drawer-header">
+        <b><span class="std-title">Текст-доктор</span></b>
+        <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
+    </div>
+    <div class="inline-drawer-content">
+
+        <label class="checkbox_label" for="std_enabled">
+            <input type="checkbox" id="std_enabled">
+            <span>Включить расширение</span>
+        </label>
+
+        <label class="checkbox_label" for="std_autofix">
+            <input type="checkbox" id="std_autofix">
+            <span>Молча править технический мусор</span>
+        </label>
+
+        <label class="checkbox_label" for="std_latin">
+            <input type="checkbox" id="std_latin">
+            <span>Подсвечивать латинские слова в русском тексте</span>
+        </label>
+
+        <label class="checkbox_label" for="std_exotic">
+            <input type="checkbox" id="std_exotic">
+            <span>Подсвечивать иероглифы и чужие письменности</span>
+        </label>
+
+        <label class="checkbox_label" for="std_automodel">
+            <input type="checkbox" id="std_automodel">
+            <span>Сразу переводить найденное моделью</span>
+        </label>
+
+        <hr class="std-hr">
+
+        <label for="std_profile" class="std-label">Модель для перевода</label>
+        <select id="std_profile" class="text_pole"></select>
+        <small class="std-hint">Профиль подключения из Connection Manager. Если пусто — используется текущее подключение чата.</small>
+
+        <label for="std_lang" class="std-label">Целевой язык</label>
+        <input type="text" id="std_lang" class="text_pole" placeholder="русский">
+
+        <label for="std_maxtokens" class="std-label">Лимит токенов на ответ модели</label>
+        <input type="number" id="std_maxtokens" class="text_pole" min="120" max="4000" step="50">
+
+        <label for="std_ignore" class="std-label">Не подсвечивать слова</label>
+        <textarea id="std_ignore" class="text_pole" rows="2" placeholder="constellation, canon, ship"></textarea>
+        <small class="std-hint">Через запятую. Сюда попадает всё, на что нажали «Оставить».</small>
+
+        <hr class="std-hr">
+
+        <div class="std-row">
+            <button id="std_run_last" class="menu_button">Проверить последний ответ</button>
+            <button id="std_clear_log" class="menu_button">Очистить журнал</button>
+        </div>
+
+        <div id="std_log" class="std-log">Пока пусто</div>
+
+        <hr class="std-hr">
+
+        <label for="std_test_input" class="std-label">Тестовый текст</label>
+        <textarea id="std_test_input" class="text_pole" rows="4" placeholder="Вставь сюда ответ, который хочешь проверить"></textarea>
+        <button id="std_test_run" class="menu_button">Проверить</button>
+        <pre id="std_test_out" class="std-test-out"></pre>
+
+        <small class="std-hint">
+            Код, html-теги, &#123;&#123;макросы&#125;&#125;, [IMG:…], ссылки и слэш-команды не трогаются.
+            Нажми на подсвеченное слово в сообщении — появится «Перевести / Удалить / Оставить».
+        </small>
+    </div>
+</div>

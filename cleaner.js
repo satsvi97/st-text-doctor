@@ -1,0 +1,531 @@
+/**
+ * ST Text Doctor — чистая логика чистки текста.
+ *
+ * Здесь нет ни DOM, ни API SillyTavern, поэтому файл тестируется в голом node.
+ *
+ * Идея: текст режется на «зоны». Защищённые зоны (код, html-теги, макросы, ссылки,
+ * слэш-команды) возвращаются байт-в-байт. Чистится только живая проза.
+ *
+ * Внутри прозы два уровня:
+ *   auto — стопроцентный мусор (служебные токены, mojibake, невидимки, fullwidth),
+ *          правится молча;
+ *   flag — спорное (иероглифы, чужие слова, битые фрагменты), отдаётся на решение
+ *          человеку или модели.
+ */
+
+/* ------------------------------------------------------------------ */
+/* Защищённые зоны                                                     */
+/* ------------------------------------------------------------------ */
+
+const PROTECTED_SOURCES = [
+    /```[\s\S]*?```/,                 // блок кода
+    /~~~[\s\S]*?~~~/,                 // блок кода (tilde)
+    /`[^`\n]+`/,                      // инлайн-код
+    /<!--[\s\S]*?-->/,                // html-комментарий
+    // html-тег, кроме <s> и </s>: это служебные токены некоторых моделей
+    /<(?!\/?s(?:\s|>))\/?[A-Za-z][A-Za-z0-9:-]*(?:\s(?:[^<>"'`]|"[^"]*"|'[^']*')*)?\/?>/,
+    /\{\{[\s\S]*?\}\}/,               // макрос {{char}}
+    /!\[[^\]\n]*\]\([^)\n]*\)/,       // картинка markdown
+    /\[[^\]\n]*\]\([^)\n]*\)/,        // ссылка markdown
+    /\[IMG:[^\]\n]*\]/i,              // инлайн-картинка ST
+    /\[(?:BR|HR)\]/i,                 // разрыв строки ST
+    /\b(?:https?|ftp):\/\/[^\s<>"'`]+/i,
+    /^[ \t]*\/[a-z][\w-]*(?:[ \t][^\n]{0,200})?$/m, // слэш-команда на отдельной строке
+];
+
+const COMBINED = new RegExp(PROTECTED_SOURCES.map((r) => r.source).join('|'), 'gim');
+
+/**
+ * Режет текст на зоны: защищённые и обычные.
+ * @param {string} text
+ * @returns {{text: string, protect: boolean}[]}
+ */
+export function splitSegments(text) {
+    const source = String(text ?? '');
+    const segments = [];
+    let last = 0;
+
+    for (const match of source.matchAll(COMBINED)) {
+        const start = match.index;
+        const end = start + match[0].length;
+
+        if (start > last) {
+            segments.push({ text: source.slice(last, start), protect: false });
+        }
+        segments.push({ text: match[0], protect: true });
+        last = end;
+    }
+
+    if (last < source.length) {
+        segments.push({ text: source.slice(last), protect: false });
+    }
+
+    return segments;
+}
+
+/* ------------------------------------------------------------------ */
+/* Наборы символов                                                     */
+/* ------------------------------------------------------------------ */
+
+const INVISIBLE = /[\u200B-\u200F\u2060-\u2064\u202A-\u202E\u2066-\u2069\uFEFF\u00AD\u180E]/g;
+const CONTROL_RES = [
+    /<\|[^|<>]{0,40}\|>/g,            // <|im_end|>, <|endoftext|>, <|begin_of_box|>
+    /<\/?s>/g,
+    /\[INST\]|\[\/INST\]/g,
+    /<<?\/?SYS>>?/g,
+    /\\u2581/g,                       // sentencepiece-маркер в виде escape
+];
+const ESCAPE_RE = /\\u([0-9a-fA-F]{4})/g;
+const FFFD = /\uFFFD/g;
+
+// Символы, которые GLM и родня подсовывают в русский текст
+const EXOTIC_RUN = /[\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\uAC00-\uD7AF\u0E00-\u0E7F\u0590-\u05FF\u0600-\u06FF\u0900-\u097F\u0B80-\u0BFF\u0C00-\u0C7F\u0D00-\u0D7F\u1780-\u17FF]+/g;
+const EXOTIC_CHAR = /[\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\uAC00-\uD7AF\u0E00-\u0E7F\u0590-\u05FF\u0600-\u06FF\u0900-\u097F\u0B80-\u0BFF\u0C00-\u0C7F\u0D00-\u0D7F\u1780-\u17FF]/g;
+const CYR = /[\u0400-\u04FF]/g;
+const LATIN = /[A-Za-z]/g;
+
+const FULLWIDTH_CHARS = {
+    '\uFF0C': ',', '\uFF0E': '.', '\uFF01': '!', '\uFF1F': '?', '\uFF1A': ':',
+    '\uFF1B': ';', '\uFF08': '(', '\uFF09': ')', '\uFF3B': '[', '\uFF3D': ']',
+    '\u3010': '[', '\u3011': ']', '\u300C': '«', '\u300D': '»', '\u300E': '«',
+    '\u300F': '»', '\u3001': ',', '\u3002': '.', '\uFF5E': '~', '\uFF03': '#',
+    '\uFF05': '%', '\uFF06': '&', '\uFF0A': '*', '\uFF0B': '+', '\uFF0D': '-',
+    '\uFF1D': '=', '\uFF0F': '/', '\uFF3C': '\\', '\uFF5C': '|', '\u3000': ' ',
+    '\u2018': "'", '\u2019': "'", '\u201C': '"', '\u201D': '"', '\uFF40': '`',
+    '\uFF04': '$', '\uFF20': '@', '\uFF5B': '{', '\uFF5D': '}', '\uFF1E': '>',
+    '\uFF1C': '<',
+};
+
+// Классический mojibake: UTF-8, прочитанный как cp1252
+const MOJIBAKE_TABLE = [
+    ['â€™', "'"], ['â€˜', "'"], ['â€œ', '"'], ['â€\u009D', '"'], ['â€“', '—'],
+    ['â€”', '—'], ['â€¦', '…'], ['â€“', '–'], ['Â ', ' '], ['Â', ''], ['â€‹', ''],
+];
+
+const QUOTE_FIX = [
+    [/\u00AB\s+/g, '«'], [/\s+\u00BB/g, '»'],
+];
+
+const PREFIX_NOISE = /^(?:[ \t]*(?:assistant|assistant:|char|ai|response|answer|ответ|ответ ассистента|ассистент)[ \t]*[:\uFF1A][ \t]*)+/i;
+
+/* ------------------------------------------------------------------ */
+/* Вспомогательное                                                     */
+/* ------------------------------------------------------------------ */
+
+function bytesToUtf8(bytes) {
+    try {
+        const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+        return text.includes('\uFFFD') ? null : text;
+    } catch {
+        return null;
+    }
+}
+
+function countOf(text, re) {
+    const m = String(text).match(re);
+    return m ? m.length : 0;
+}
+
+function tidySpaces(text) {
+    return text
+        .replace(/(?<=[^\s\n])[ \t]{2,}(?=[^\s\n])/g, ' ')
+        .replace(/[ \t]+([,.!?;:)\]»])/g, '$1')
+        .replace(/([(\[«])[ \t]+/g, '$1');
+}
+
+function pushHit(hits, id, count, sample) {
+    if (!count) return;
+    const existing = hits.find((h) => h.id === id);
+    if (existing) {
+        existing.count += count;
+        if (!existing.sample && sample) existing.sample = sample;
+        return;
+    }
+    hits.push({ id, count, sample: String(sample ?? '').slice(0, 60) });
+}
+
+function mergeHits(target, source) {
+    for (const hit of source) pushHit(target, hit.id, hit.count, hit.sample);
+}
+
+/** UTF-8, прочитанный как latin1 — частый случай полного mojibake. */
+function repairLatin1Mojibake(text) {
+    if (!/[\u00C0-\u00FF]/.test(text)) return null;
+    if (/[^\u0000-\u00FF]/.test(text)) return null;
+    const bytes = new Uint8Array(text.length);
+    for (let i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i);
+    const decoded = bytesToUtf8(bytes);
+    if (!decoded) return null;
+    const before = countOf(text, CYR);
+    const after = countOf(decoded, CYR);
+    return after > before ? decoded : null;
+}
+
+/**
+ * Таблица «символ → байт windows-1251». Нужна для двойной кодировки:
+ * UTF-8 прочитали как cp1251 и получили «РџСЂРёРІРµС‚» вместо «Привет».
+ */
+const CP1251_TO_BYTE = (() => {
+    try {
+        const decoder = new TextDecoder('windows-1251');
+        const map = new Map();
+        for (let byte = 0; byte < 256; byte++) {
+            const ch = decoder.decode(new Uint8Array([byte]));
+            if (ch && ch !== '\uFFFD' && !map.has(ch)) map.set(ch, byte);
+        }
+        return map;
+    } catch {
+        return null;
+    }
+})();
+
+/** Двойная кодировка: UTF-8 → cp1251 → строка из кириллицы (РџСЂРёРІРµС‚). */
+function repairCp1251Mojibake(text) {
+    if (!CP1251_TO_BYTE) return null;
+    // Каждая кириллическая буква UTF-8 начинается с байта D0/D1, то есть с «Р»/«С».
+    // В нормальном русском тексте их единицы, в двойной кодировке — почти половина.
+    const starters = (text.match(/[\u0420\u0421]/g) || []).length;
+    if (starters < text.length * 0.3) return null;
+
+    const bytes = [];
+    for (const ch of text) {
+        const byte = CP1251_TO_BYTE.get(ch);
+        if (byte === undefined) return null;
+        bytes.push(byte);
+    }
+
+    const decoded = bytesToUtf8(new Uint8Array(bytes));
+    if (!decoded || countOf(decoded, CYR) < 3) return null;
+    return decoded;
+}
+
+/* ------------------------------------------------------------------ */
+/* Молчаливая чистка                                                   */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Правит стопроцентный мусор. Спорное не трогает.
+ * @param {string} text
+ * @returns {{text: string, hits: {id: string, count: number, sample: string}[]}}
+ */
+export function cleanAuto(text) {
+    const hits = [];
+    let out = String(text ?? '');
+
+    // невидимки
+    const invisible = out.match(INVISIBLE);
+    if (invisible) {
+        out = out.replace(INVISIBLE, '');
+        pushHit(hits, 'invisible', invisible.length, 'U+200B');
+    }
+
+    // служебные токены модели
+    for (const re of CONTROL_RES) {
+        const found = out.match(re);
+        if (found) {
+            out = out.replace(re, ' ');
+            pushHit(hits, 'control-token', found.length, found[0]);
+        }
+    }
+
+    // sentencepiece-маркеры
+    if (out.includes('\u2581') || out.includes('\u0120')) {
+        const n = (out.match(/[\u2581\u0120]/g) || []).length;
+        out = out.replace(/\u2581/g, ' ').replace(/\u0120/g, ' ');
+        pushHit(hits, 'control-token', n, '\u2581');
+    }
+
+    // \uXXXX
+    const escapes = out.match(ESCAPE_RE);
+    if (escapes) {
+        out = out.replace(ESCAPE_RE, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+        pushHit(hits, 'escape-sequence', escapes.length, escapes[0]);
+    }
+
+    // символ-заменитель
+    const broken = out.match(FFFD);
+    if (broken) {
+        out = out.replace(FFFD, '');
+        pushHit(hits, 'broken-codepoint', broken.length, '\uFFFD');
+    }
+
+    // mojibake: сначала таблица, потом попытка полного декодирования зоны
+    for (const [from, to] of MOJIBAKE_TABLE) {
+        if (out.includes(from)) {
+            out = out.split(from).join(to);
+            pushHit(hits, 'mojibake', 1, from);
+        }
+    }
+    const latinRepaired = repairLatin1Mojibake(out);
+    if (latinRepaired) {
+        pushHit(hits, 'mojibake', 1, 'utf8-as-latin1');
+        out = latinRepaired;
+    } else {
+        const cpRepaired = repairCp1251Mojibake(out);
+        if (cpRepaired) {
+            pushHit(hits, 'mojibake', 1, 'utf8-as-cp1251');
+            out = cpRepaired;
+        }
+    }
+
+    // fullwidth / китайская пунктуация
+    let fullwidthCount = 0;
+    out = out.replace(/[\uFF01-\uFF5E\u3000\u300C-\u300F\u3010\u3011\u3001\u3002\u2018-\u201D]/g, (ch) => {
+        const code = ch.charCodeAt(0);
+        if (code >= 0xFF01 && code <= 0xFF5E) {
+            fullwidthCount++;
+            return String.fromCharCode(code - 0xFEE0);
+        }
+        const mapped = FULLWIDTH_CHARS[ch];
+        if (mapped !== undefined) {
+            fullwidthCount++;
+            return mapped;
+        }
+        return ch;
+    });
+    pushHit(hits, 'fullwidth', fullwidthCount, '\uFF0C');
+
+    // кавычки без пробелов
+    for (const [re, to] of QUOTE_FIX) out = out.replace(re, to);
+
+    // схлопывание мусорной пунктуации
+    const noisy = out.match(/([!?,;:])\1{3,}/g);
+    if (noisy) {
+        out = out.replace(/([!?,;:])\1{3,}/g, '$1$1$1');
+        pushHit(hits, 'punctuation-run', noisy.length, noisy[0]);
+    }
+
+    // служебный префикс вроде "assistant:"
+    if (PREFIX_NOISE.test(out)) {
+        out = out.replace(PREFIX_NOISE, '');
+        pushHit(hits, 'role-prefix', 1, 'assistant:');
+    }
+
+    if (out !== text) {
+        out = tidySpaces(out);
+        // маркер ▁ в конце превращается в висячий пробел
+        if (!/\s$/.test(text)) out = out.replace(/[ \t]+$/, '');
+    }
+
+    return { text: out, hits };
+}
+
+/* ------------------------------------------------------------------ */
+/* Флаги                                                               */
+/* ------------------------------------------------------------------ */
+
+function detectFlags(text, counts, options) {
+    const flags = [];
+    const ignore = new Set((options.ignore || []).map((w) => String(w).toLowerCase()));
+    const runs = (text.match(EXOTIC_RUN) || []).filter((run) => !ignore.has(run.toLowerCase()));
+
+    if (runs.length) {
+        flags.push({
+            id: 'foreign-script',
+            count: runs.length,
+            sample: runs[0].slice(0, 40),
+        });
+    }
+
+    if (options.flagLatin && counts.cyr >= 20 && counts.latin / Math.max(counts.cyr, 1) < 0.25) {
+        const words = (text.match(/\b[A-Za-z][A-Za-z'-]{2,}\b/g) || [])
+            .filter((word) => !ignore.has(word.toLowerCase()));
+        if (words.length) {
+            flags.push({ id: 'latin-word', count: words.length, sample: words.slice(0, 4).join(', ') });
+        }
+    }
+
+    return flags;
+}
+
+function splitSentences(text) {
+    return text.split(/(?<=[.!?…\n])\s+/).filter((s) => s.trim().length);
+}
+
+/* ------------------------------------------------------------------ */
+/* Главный вход                                                        */
+/* ------------------------------------------------------------------ */
+
+/**
+ * @typedef {Object} AnalyzeOptions
+ * @property {boolean} [flagLatin]     помечать латинские слова в русском тексте
+ * @property {boolean} [stripExotic]   вырезать иероглифы локально вместо флага
+ * @property {number}  [maxFragments]  сколько фрагментов отдавать модели
+ * @property {number}  [maxFragmentLen] длина одного фрагмента
+ *
+ * @typedef {Object} AnalyzeResult
+ * @property {string} text             текст после молчаливой чистки
+ * @property {boolean} changed
+ * @property {{id: string, count: number, sample: string}[]} hits
+ * @property {{id: string, count: number, sample: string}[]} flags
+ * @property {string[]} fragments       куски, которые стоит отдать модели
+ * @property {{cyr: number, exotic: number, latin: number}} counts
+ * @property {boolean} exoticHeavy      текст почти целиком не на том языке
+ */
+
+/**
+ * @param {string} text
+ * @param {AnalyzeOptions} [options]
+ * @returns {AnalyzeResult}
+ */
+export function analyze(text, options = {}) {
+    const opts = { flagLatin: false, stripExotic: false, ignore: [], maxFragments: 6, maxFragmentLen: 500, ...options };
+    const source = String(text ?? '');
+    const hits = [];
+    const strippedFlags = [];
+
+    const pieces = splitSegments(source).map((seg) => {
+        if (seg.protect) return { protect: true, text: seg.text };
+        const cleaned = cleanAuto(seg.text);
+        mergeHits(hits, cleaned.hits);
+        return { protect: false, text: cleaned.text };
+    });
+
+    const countAll = () => {
+        const joined = pieces.map((p) => p.text).join('');
+        return {
+            cyr: countOf(joined, CYR),
+            exotic: countOf(joined, EXOTIC_CHAR),
+            latin: countOf(joined, LATIN),
+        };
+    };
+
+    let counts = countAll();
+    const exoticHeavy = counts.exotic > 12 && counts.cyr < counts.exotic * 0.5;
+
+    if (opts.stripExotic && !exoticHeavy) {
+        for (const piece of pieces) {
+            if (piece.protect) continue;
+            const runs = piece.text.match(EXOTIC_RUN);
+            if (!runs) continue;
+            const cleaned = cleanAuto(piece.text.replace(EXOTIC_RUN, ' '));
+            piece.text = cleaned.text;
+            mergeHits(hits, cleaned.hits);
+            pushHit(strippedFlags, 'foreign-script', runs.length, runs[0].slice(0, 40));
+        }
+        counts = countAll();
+    }
+
+    const flags = [...strippedFlags];
+    const flaggedPieces = [];
+
+    for (const piece of pieces) {
+        if (piece.protect) continue;
+        const pieceFlags = detectFlags(piece.text, counts, opts);
+        if (!pieceFlags.length) continue;
+
+        mergeHits(flags, pieceFlags);
+
+        if (exoticHeavy) {
+            flaggedPieces.push(piece.text);
+            continue;
+        }
+
+        for (const sentence of splitSentences(piece.text)) {
+            if (EXOTIC_RUN.test(sentence) || pieceFlags.some((f) => f.id === 'latin-word')) {
+                flaggedPieces.push(sentence);
+            }
+            EXOTIC_RUN.lastIndex = 0;
+        }
+    }
+
+    const out = pieces.map((p) => p.text).join('');
+
+    let fragments = [];
+    if (!opts.stripExotic || exoticHeavy) {
+        const unique = [...new Set(flaggedPieces.map((s) => s.trim()).filter(Boolean))];
+        fragments = exoticHeavy
+            ? [out.slice(0, 3000)]
+            : unique.slice(0, opts.maxFragments).map((s) => s.slice(0, opts.maxFragmentLen));
+    }
+
+    return {
+        text: out,
+        changed: out !== source,
+        hits,
+        flags: flags.map((f) => ({ ...f })),
+        fragments,
+        counts,
+        exoticHeavy,
+    };
+}
+
+/**
+ * Локальная замена флагов: вырезает чужие письменности и чистит пробелы.
+ * @param {string} text
+ * @returns {string}
+ */
+export function removeFlagged(text) {
+    const pieces = splitSegments(String(text ?? '')).map((seg) => {
+        if (seg.protect) return seg.text;
+        return cleanAuto(seg.text.replace(EXOTIC_RUN, ' ')).text;
+    });
+    return pieces.join('');
+}
+
+/** Человекочитаемая сводка по хитам. */
+export const HIT_LABELS = {
+    'invisible': 'невидимые символы',
+    'control-token': 'служебные токены',
+    'escape-sequence': 'escape-последовательности',
+    'broken-codepoint': 'битые коды',
+    'mojibake': 'mojibake',
+    'fullwidth': 'полноширинные символы',
+    'punctuation-run': 'мусорная пунктуация',
+    'role-prefix': 'служебный префикс',
+    'foreign-script': 'чужая письменность',
+    'latin-word': 'латинские вставки',
+};
+
+export const FLAG_LABELS = {
+    'foreign-script': 'иероглифы/чужая письменность',
+    'latin-word': 'латинские слова',
+};
+
+/* ------------------------------------------------------------------ */
+/* Поиск мест для подсветки                                            */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Находит в тексте то, что стоит подсветить в сообщении: чужие письменности
+ * и (по желанию) латинские слова внутри русского текста.
+ *
+ * Возвращает сами строки, а не смещения: в DOM текст уже отрендерен, и
+ * позиции не совпадают с исходным markdown. Строки ищем прямо в текстовых узлах.
+ *
+ * @param {string} text
+ * @param {{flagLatin?: boolean, ignore?: string[], max?: number}} [options]
+ * @returns {{text: string, kind: string}[]}
+ */
+export function findHighlights(text, options = {}) {
+    const opts = { flagLatin: false, ignore: [], max: 24, ...options };
+    const ignore = new Set(opts.ignore.map((w) => String(w).toLowerCase()));
+    const source = String(text ?? '');
+    const found = new Map();
+    const segments = splitSegments(source).filter((segment) => !segment.protect);
+    const prose = segments.map((s) => s.text).join(' ');
+    const proseCyr = countOf(prose, CYR);
+    const proseLatin = countOf(prose, LATIN);
+    // Текст русский, если кириллицы заметно больше латиницы. Иначе это нарочная
+    // английская речь, и подсвечивать в ней нечего.
+    const proseIsRussian = proseCyr >= 3 && proseLatin / Math.max(proseCyr, 1) <= 0.6;
+
+    const add = (value, kind) => {
+        const clean = String(value).trim();
+        if (!clean) return;
+        if (ignore.has(clean.toLowerCase())) return;
+        if (!found.has(clean)) found.set(clean, kind);
+    };
+
+    for (const segment of segments) {
+        for (const run of segment.text.match(EXOTIC_RUN) || []) add(run, 'foreign-script');
+
+        if (!opts.flagLatin || !proseIsRussian) continue;
+        for (const word of segment.text.match(/\b[A-Za-z][A-Za-z'-]{2,}\b/g) || []) add(word, 'latin-word');
+    }
+
+    return [...found.entries()]
+        .map(([value, kind]) => ({ text: value, kind }))
+        .sort((a, b) => b.text.length - a.text.length)
+        .slice(0, opts.max);
+}
