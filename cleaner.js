@@ -78,9 +78,79 @@ const CONTROL_RES = [
 const ESCAPE_RE = /\\u([0-9a-fA-F]{4})/g;
 const FFFD = /\uFFFD/g;
 
-// Символы, которые GLM и родня подсовывают в русский текст
-const EXOTIC_RUN = /[\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\uAC00-\uD7AF\u0E00-\u0E7F\u0590-\u05FF\u0600-\u06FF\u0900-\u097F\u0B80-\u0BFF\u0C00-\u0C7F\u0D00-\u0D7F\u1780-\u17FF]+/g;
-const EXOTIC_CHAR = /[\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF\uAC00-\uD7AF\u0E00-\u0E7F\u0590-\u05FF\u0600-\u06FF\u0900-\u097F\u0B80-\u0BFF\u0C00-\u0C7F\u0D00-\u0D7F\u1780-\u17FF]/g;
+// Символы, которые GLM и родня подсовывают в русский текст.
+// Не фиксированные диапазоны, а правило: чужая буква — любая, что не латиница,
+// не кириллица и не ASCII-цифра. Так ловятся и арабица, и её presentation forms
+// (U+FB50–FEFF), и комбинируемые знаки, и арабско-индийские цифры.
+const ALLOWED_LATIN_OR_CYR = /[\u0000-\u007F\u00C0-\u024F\u0400-\u052F]/;
+const LETTER_MARK_NUMBER = /[\p{L}\p{M}\p{N}]/u;
+const VARIATION_SELECTOR = /[\uFE00-\uFE0F\u{E0100}-\u{E01EF}]/u;
+
+/**
+ * «Чужая» буква: буква/знак/цифра вне латиницы и кириллицы.
+ * @param {string} ch один кодпоинт
+ */
+export function isExoticChar(ch) {
+    if (!ch) return false;
+    if (ALLOWED_LATIN_OR_CYR.test(ch)) return false;
+    if (VARIATION_SELECTOR.test(ch)) return false;
+    return LETTER_MARK_NUMBER.test(ch);
+}
+
+/**
+ * @param {string} text
+ * @returns {{text: string, start: number, end: number}[]}
+ */
+export function exoticRuns(text) {
+    const source = String(text ?? '');
+    const runs = [];
+    let start = -1;
+    let end = -1;
+    let index = 0;
+    for (const ch of source) {
+        if (isExoticChar(ch)) {
+            if (start === -1) start = index;
+            end = index + ch.length;
+        } else if (start !== -1) {
+            runs.push({ text: source.slice(start, end), start, end });
+            start = -1;
+        }
+        index += ch.length;
+    }
+    if (start !== -1) runs.push({ text: source.slice(start, end), start, end });
+    return runs;
+}
+
+/**
+ * @param {string} text
+ * @param {string} [replacement]
+ * @returns {string}
+ */
+export function stripExotic(text, replacement = '') {
+    const source = String(text ?? '');
+    const runs = exoticRuns(source);
+    if (!runs.length) return source;
+    let out = '';
+    let last = 0;
+    for (const run of runs) {
+        out += source.slice(last, run.start) + replacement;
+        last = run.end;
+    }
+    return out + source.slice(last);
+}
+
+/**
+ * @param {string} text
+ * @returns {number}
+ */
+export function countExotic(text) {
+    let count = 0;
+    for (const ch of String(text ?? '')) {
+        if (isExoticChar(ch)) count++;
+    }
+    return count;
+}
+
 const CYR = /[\u0400-\u04FF]/g;
 const LATIN = /[A-Za-z]/g;
 
@@ -317,7 +387,7 @@ export function cleanAuto(text) {
 function detectFlags(text, counts, options) {
     const flags = [];
     const ignore = new Set((options.ignore || []).map((w) => String(w).toLowerCase()));
-    const runs = (text.match(EXOTIC_RUN) || []).filter((run) => !ignore.has(run.toLowerCase()));
+    const runs = exoticRuns(text).map((run) => run.text).filter((run) => !ignore.has(run.toLowerCase()));
 
     if (runs.length) {
         flags.push({
@@ -385,7 +455,7 @@ export function analyze(text, options = {}) {
         const joined = pieces.map((p) => p.text).join('');
         return {
             cyr: countOf(joined, CYR),
-            exotic: countOf(joined, EXOTIC_CHAR),
+            exotic: countExotic(joined),
             latin: countOf(joined, LATIN),
         };
     };
@@ -396,9 +466,9 @@ export function analyze(text, options = {}) {
     if (opts.stripExotic && !exoticHeavy) {
         for (const piece of pieces) {
             if (piece.protect) continue;
-            const runs = piece.text.match(EXOTIC_RUN);
-            if (!runs) continue;
-            const cleaned = cleanAuto(piece.text.replace(EXOTIC_RUN, ' '));
+            const runs = exoticRuns(piece.text).map((run) => run.text);
+            if (!runs.length) continue;
+            const cleaned = cleanAuto(stripExotic(piece.text, ' '));
             piece.text = cleaned.text;
             mergeHits(hits, cleaned.hits);
             pushHit(strippedFlags, 'foreign-script', runs.length, runs[0].slice(0, 40));
@@ -422,10 +492,9 @@ export function analyze(text, options = {}) {
         }
 
         for (const sentence of splitSentences(piece.text)) {
-            if (EXOTIC_RUN.test(sentence) || pieceFlags.some((f) => f.id === 'latin-word')) {
+            if (exoticRuns(sentence).length || pieceFlags.some((f) => f.id === 'latin-word')) {
                 flaggedPieces.push(sentence);
             }
-            EXOTIC_RUN.lastIndex = 0;
         }
     }
 
@@ -458,7 +527,7 @@ export function analyze(text, options = {}) {
 export function removeFlagged(text) {
     const pieces = splitSegments(String(text ?? '')).map((seg) => {
         if (seg.protect) return seg.text;
-        return cleanAuto(seg.text.replace(EXOTIC_RUN, ' ')).text;
+        return cleanAuto(stripExotic(seg.text, ' ')).text;
     });
     return pieces.join('');
 }
@@ -518,7 +587,15 @@ export function findHighlights(text, options = {}) {
     };
 
     for (const segment of segments) {
-        for (const run of segment.text.match(EXOTIC_RUN) || []) add(run, 'foreign-script');
+        for (const run of exoticRuns(segment.text)) {
+            let value = run.text;
+            // комбинируемый знак сам по себе невидим — прихватываем букву под ним
+            if (/^[\p{M}]+$/u.test(value) && run.start > 0) {
+                const base = [...segment.text.slice(0, run.start)].pop() || '';
+                value = base + value;
+            }
+            add(value, 'foreign-script');
+        }
 
         if (!opts.flagLatin || !proseIsRussian) continue;
         for (const word of segment.text.match(/\b[A-Za-z][A-Za-z'-]{2,}\b/g) || []) add(word, 'latin-word');

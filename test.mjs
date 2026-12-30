@@ -249,5 +249,43 @@ function checkTrue(name, value) {
     check('фрагментов нет', res.fragments.length, 0);
 }
 
+/* 18. Арабица и presentation forms (случай «Грей») */
+{
+    const text = 'Он посмотрел на Г\uFEDF\uFEE0ея и улыбнулся.';
+    const res = analyze(text);
+    checkTrue('арабские presentation forms найдены', res.flags.some((f) => f.id === 'foreign-script'));
+    const marks = findHighlights(text, { flagLatin: true });
+    checkTrue('подсветка ловит presentation forms', marks.some((m) => m.kind === 'foreign-script'));
+    const stripped = removeFlagged(text);
+    checkTrue('удаляются локально', !/[\uFEDF\uFEE0]/.test(stripped));
+}
+
+{
+    const text = 'Он взял чашку \u0671\u0644\u0642\u064E\u0647\u0648\u0629\u064E и ушёл.';
+    const marks = findHighlights(text, { flagLatin: true });
+    checkTrue('арабское слово с огласовками', marks.some((m) => m.kind === 'foreign-script'));
+}
+
+{
+    const text = 'Она сказала: Г\u0304рей, подожди.';
+    const marks = findHighlights(text, { flagLatin: true });
+    checkTrue('комбинируемый знак пойман вместе с буквой', marks.some((m) => m.text === 'Г\u0304'));
+}
+
+{
+    const marks = findHighlights('Глава \u0661\u0662, начало.', {});
+    check('арабско-индийские цифры — чужие', marks.length, 1);
+}
+
+{
+    const marks = findHighlights('Она улыбнулась 😊 и подмигнула 👋🏽.', { flagLatin: true });
+    check('эмодзи не считаются чужими', marks.length, 0);
+}
+
+{
+    const marks = findHighlights('Она улыбнулась и сказала «привет» — всё хорошо… 100%!', { flagLatin: true });
+    check('обычная пунктуация не считается чухой', marks.length, 0);
+}
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exit(1);

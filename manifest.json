@@ -1,4 +1,4 @@
-{
+﻿{
     "display_name": "ST Text Doctor",
     "loading_order": 520,
     "requires": [],
@@ -7,7 +7,7 @@
     "js": "index.js",
     "css": "style.css",
     "author": "Selena",
-    "version": "0.1.0",
+    "version": "0.2.0",
     "homePage": "https://github.com/satsvi97/st-text-doctor",
     "auto_update": false
 }

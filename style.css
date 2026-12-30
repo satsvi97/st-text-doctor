@@ -2,28 +2,82 @@
 
 .std-hl {
     cursor: pointer;
-    border-bottom: 1px dashed currentColor;
-    border-radius: 2px;
-    padding: 0 1px;
+    border-radius: 3px;
+    padding: 0 2px;
+    box-decoration-break: clone;
+    -webkit-box-decoration-break: clone;
     transition: background-color 120ms ease;
 }
 
 .std-hl-latin-word {
-    background: rgba(226, 168, 62, 0.18);
-    border-bottom-color: rgba(226, 168, 62, 0.85);
+    background: rgba(255, 176, 48, 0.32);
+    border-bottom: 2px solid #ffb030;
 }
 
 .std-hl-foreign-script {
-    background: rgba(214, 84, 84, 0.16);
-    border-bottom-color: rgba(214, 84, 84, 0.85);
+    background: rgba(255, 82, 82, 0.32);
+    border-bottom: 2px solid #ff5252;
 }
 
 .std-hl:hover {
-    background: rgba(226, 168, 62, 0.36);
+    background: rgba(255, 176, 48, 0.55);
 }
 
 .std-hl-foreign-script:hover {
-    background: rgba(214, 84, 84, 0.32);
+    background: rgba(255, 82, 82, 0.5);
+}
+
+/* кнопка проверки: у отправки и плавающая */
+.std-quick-btn {
+    user-select: none;
+    -webkit-user-select: none;
+}
+
+#std-quick-btn.std-quick-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 36px;
+    height: 36px;
+    margin: 0 2px;
+    border-radius: 8px;
+    cursor: pointer;
+    font-size: 1rem;
+    opacity: 0.72;
+    transition: background-color 120ms ease, opacity 120ms ease, color 120ms ease;
+}
+
+#std-quick-btn.std-quick-btn:hover,
+#std-quick-btn.std-quick-btn:focus-visible {
+    opacity: 1;
+    background: rgba(255, 176, 48, 0.18);
+    color: #ffb030;
+    outline: none;
+}
+
+#std-float-btn.std-quick-btn {
+    position: fixed;
+    right: 14px;
+    bottom: 120px;
+    z-index: 2500;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    cursor: pointer;
+    color: #ffb030;
+    background: rgba(30, 26, 40, 0.85);
+    border: 1px solid rgba(255, 176, 48, 0.6);
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
+    backdrop-filter: blur(6px);
+    transition: transform 120ms ease, background-color 120ms ease;
+}
+
+#std-float-btn.std-quick-btn:hover {
+    transform: scale(1.06);
+    background: rgba(60, 48, 30, 0.92);
 }
 
 /* попап */
