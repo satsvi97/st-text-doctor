@@ -154,6 +154,33 @@ export function countExotic(text) {
 const CYR = /[\u0400-\u04FF]/g;
 const LATIN = /[A-Za-z]/g;
 
+const WORD_TOKEN_RE = /[\p{L}\p{M}]+/gu;
+const HAS_LATIN_SCRIPT = /\p{Script=Latin}/u;
+const HAS_CYRILLIC_SCRIPT = /\p{Script=Cyrillic}/u;
+const LATIN_WORD_RE = /\b[A-Za-z][A-Za-z'-]{1,}\b/g;
+
+/**
+ * Слова со смешанной латиницей и кириллицей внутри одного слова: «Onацу», «пРивет».
+ * Это всегда технический артефакт, даже если латинская часть короткая.
+ * @param {string} text
+ * @returns {string[]}
+ */
+export function mixedScriptWords(text) {
+    const source = String(text ?? '');
+    const out = [];
+    for (const match of source.matchAll(WORD_TOKEN_RE)) {
+        const word = match[0];
+        if (HAS_LATIN_SCRIPT.test(word) && HAS_CYRILLIC_SCRIPT.test(word)) out.push(word);
+    }
+    return out;
+}
+
+function stripMixedWords(text, mixed) {
+    let out = String(text ?? '');
+    for (const word of mixed) out = out.split(word).join(' ');
+    return out;
+}
+
 const FULLWIDTH_CHARS = {
     '\uFF0C': ',', '\uFF0E': '.', '\uFF01': '!', '\uFF1F': '?', '\uFF1A': ':',
     '\uFF1B': ';', '\uFF08': '(', '\uFF09': ')', '\uFF3B': '[', '\uFF3D': ']',
@@ -397,11 +424,23 @@ function detectFlags(text, counts, options) {
         });
     }
 
-    if (options.flagLatin && counts.cyr >= 20 && counts.latin / Math.max(counts.cyr, 1) < 0.25) {
-        const words = (text.match(/\b[A-Za-z][A-Za-z'-]{2,}\b/g) || [])
-            .filter((word) => !ignore.has(word.toLowerCase()));
-        if (words.length) {
-            flags.push({ id: 'latin-word', count: words.length, sample: words.slice(0, 4).join(', ') });
+    if (options.flagLatin) {
+        const mixed = mixedScriptWords(text).filter((word) => !ignore.has(word.toLowerCase()));
+        let words = [];
+
+        if (counts.cyr >= 20 && counts.latin / Math.max(counts.cyr, 1) < 0.25) {
+            const rest = stripMixedWords(text, mixed);
+            words = (rest.match(LATIN_WORD_RE) || [])
+                .filter((word) => !ignore.has(word.toLowerCase()));
+        }
+
+        const samples = [...new Set([...mixed, ...words])];
+        if (mixed.length || words.length) {
+            flags.push({
+                id: 'latin-word',
+                count: mixed.length + words.length,
+                sample: samples.slice(0, 4).join(', '),
+            });
         }
     }
 
@@ -597,8 +636,12 @@ export function findHighlights(text, options = {}) {
             add(value, 'foreign-script');
         }
 
-        if (!opts.flagLatin || !proseIsRussian) continue;
-        for (const word of segment.text.match(/\b[A-Za-z][A-Za-z'-]{2,}\b/g) || []) add(word, 'latin-word');
+        if (!opts.flagLatin) continue;
+        const mixed = mixedScriptWords(segment.text);
+        for (const word of mixed) add(word, 'latin-word');
+        if (!proseIsRussian) continue;
+        const rest = stripMixedWords(segment.text, mixed);
+        for (const word of rest.match(LATIN_WORD_RE) || []) add(word, 'latin-word');
     }
 
     return [...found.entries()]

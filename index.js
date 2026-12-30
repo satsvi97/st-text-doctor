@@ -19,7 +19,7 @@ import { ConnectionManagerRequestService } from '../../shared.js';
 import { analyze, findHighlights, removeFlagged, HIT_LABELS, FLAG_LABELS } from './cleaner.js';
 
 const MODULE_NAME = 'st-text-doctor';
-const EXT_VERSION = '0.2.2';
+const EXT_VERSION = '0.2.3';
 const LOG_LIMIT = 20;
 const IGNORE_LIMIT = 300;
 

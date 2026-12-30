@@ -1,7 +1,7 @@
 /**
  * Тесты чистой логики ST Text Doctor. Запуск: node test.mjs
  */
-import { analyze, cleanAuto, findHighlights, removeFlagged, splitSegments } from './cleaner.js';
+import { analyze, cleanAuto, findHighlights, removeFlagged, splitSegments, mixedScriptWords } from './cleaner.js';
 
 let failed = 0;
 let passed = 0;
@@ -285,6 +285,33 @@ function checkTrue(name, value) {
 {
     const marks = findHighlights('Она улыбнулась и сказала «привет» — всё хорошо… 100%!', { flagLatin: true });
     check('обычная пунктуация не считается чухой', marks.length, 0);
+}
+
+/* 19. Смешанная латиница и кириллица в одном слове */
+{
+    const text = '— Записываю в историю гильдии. Леви, запиши! «Диана поцеловала_Onацу в уг...» а, ладно.';
+    check('смешанное слово распознано', JSON.stringify(mixedScriptWords(text)), JSON.stringify(['Onацу']));
+    const res = analyze(text, { flagLatin: true });
+    const flag = res.flags.find((f) => f.id === 'latin-word');
+    checkTrue('есть флаг latin-word', flag);
+    check('латинская вставка посчитана', flag?.count, 1);
+    check('сэмпл содержит Onацу', flag?.sample, 'Onацу');
+    const marks = findHighlights(text, { flagLatin: true });
+    check('подсвечено всё смешанное слово', marks.some((m) => m.text === 'Onацу' && m.kind === 'latin-word'), true);
+    checkTrue('фрагмент для модели содержит Onацу', res.fragments.some((f) => f.includes('Onацу')));
+}
+
+{
+    const text = 'Обычный текст с коротким словом OK и именем Onацу, но `Onацу` в коде трогать нельзя.';
+    const res = analyze(text, { flagLatin: true });
+    checkTrue('короткое латинское слово OK найдено', res.flags.find((f) => f.id === 'latin-word')?.sample.includes('OK'));
+    checkTrue('Onацу в инлайн-коде не флагуется отдельно', !res.fragments.some((f) => f.includes('`Onацу`')));
+}
+
+{
+    const text = 'Английский текст mixedСлово тоже должен ловиться, даже если вокруг всё на английском.';
+    const res = analyze(text + ' The quick brown fox jumps over the lazy dog and keeps running.', { flagLatin: true });
+    checkTrue('смешанное слово ловится без условия про русский текст', res.flags.some((f) => f.id === 'latin-word'));
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);
