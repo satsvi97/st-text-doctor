@@ -1,80 +1,100 @@
-<div class="std-panel inline-drawer">
-    <div class="inline-drawer-toggle inline-drawer-header">
+<div class="std-teaser" id="std_teaser">
+    <div class="std-teaser-head">
         <b><span class="std-title">✦ TEXT DOCTOR ✦</span></b>
-        <div class="inline-drawer-icon fa-solid fa-circle-chevron-down down"></div>
+        <span class="std-teaser-state" id="std_teaser_state"></span>
     </div>
-    <div class="inline-drawer-content">
-
-        <label class="checkbox_label" for="std_enabled">
-            <input type="checkbox" id="std_enabled">
-            <span>Включить расширение</span>
-        </label>
-
-        <label class="checkbox_label" for="std_autofix">
-            <input type="checkbox" id="std_autofix">
-            <span>Молча править технический мусор</span>
-        </label>
-
-        <label class="checkbox_label" for="std_latin">
-            <input type="checkbox" id="std_latin">
-            <span>Подсвечивать латинские слова в русском тексте</span>
-        </label>
-
-        <label class="checkbox_label" for="std_exotic">
-            <input type="checkbox" id="std_exotic">
-            <span>Подсвечивать иероглифы и чужие письменности</span>
-        </label>
-
-        <label class="checkbox_label" for="std_automodel">
-            <input type="checkbox" id="std_automodel">
-            <span>Сразу переводить найденное моделью</span>
-        </label>
-
-        <hr class="std-hr">
-
-        <label for="std_profile" class="std-label">Модель для перевода</label>
-        <select id="std_profile" class="text_pole"></select>
-        <small class="std-hint">Профиль подключения из Connection Manager. Если пусто — используется текущее подключение чата.</small>
-
-        <label for="std_lang" class="std-label">Целевой язык</label>
-        <input type="text" id="std_lang" class="text_pole" placeholder="русский">
-
-        <label for="std_maxtokens" class="std-label">Лимит токенов на ответ модели</label>
-        <input type="number" id="std_maxtokens" class="text_pole" min="120" max="4000" step="50">
-
-        <label for="std_ignore" class="std-label">Не подсвечивать слова</label>
-        <textarea id="std_ignore" class="text_pole" rows="2" placeholder="constellation, canon, ship"></textarea>
-        <small class="std-hint">Через запятую. Сюда попадает всё, на что нажали «Оставить».</small>
-
-        <hr class="std-hr">
-
-        <label for="std_quick" class="std-label">Кнопка «проверить последний ответ»</label>
-        <select id="std_quick" class="text_pole">
-            <option value="inline">У кнопки отправки</option>
-            <option value="float">Плавающая в чате</option>
-            <option value="off">Выключена</option>
-        </select>
-
-        <hr class="std-hr">
-
-        <div class="std-row">
-            <button type="button" id="std_run_last" class="menu_button">Проверить последний ответ</button>
-            <button type="button" id="std_run_recent" class="menu_button">Проверить последние 5</button>
-            <button type="button" id="std_clear_log" class="menu_button">Очистить журнал</button>
-        </div>
-
-        <div id="std_log" class="std-log" aria-live="polite">Пока пусто</div>
-
-        <hr class="std-hr">
-
-        <label for="std_test_input" class="std-label">Тестовый текст</label>
-        <textarea id="std_test_input" class="text_pole" rows="4" placeholder="Вставь сюда ответ, который хочешь проверить"></textarea>
-        <button type="button" id="std_test_run" class="menu_button">Проверить</button>
-        <pre id="std_test_out" class="std-test-out" aria-live="polite"></pre>
-
-        <small class="std-hint">
-            Код, html-теги, &#123;&#123;макросы&#125;&#125;, [IMG:…], ссылки и слэш-команды не трогаются.
-            Нажми на подсвеченное слово в сообщении — появится «Перевести / Удалить / Оставить».
-        </small>
+    <div class="std-teaser-row">
+        <button type="button" id="std_open_settings" class="menu_button std-teaser-btn">⚙ Настройки и проверка</button>
     </div>
 </div>
+
+<dialog class="std-panel std-settings-dialog" id="std_settings_dialog" aria-label="TEXT DOCTOR — настройки">
+    <div class="std-dialog-head">
+        <b><span class="std-title">✦ TEXT DOCTOR ✦</span></b>
+        <span class="std-dialog-state" id="std_dialog_state"></span>
+        <button type="button" id="std_close_settings" class="std-dialog-close" aria-label="Закрыть настройки" title="Закрыть (Esc)">✕</button>
+    </div>
+    <div class="std-tabs" role="tablist" aria-label="Разделы настроек">
+        <button type="button" role="tab" class="std-tab on" data-std-tab="rules" aria-selected="true">📏 Правила</button>
+        <button type="button" role="tab" class="std-tab" data-std-tab="model" aria-selected="false">🤖 Модель</button>
+        <button type="button" role="tab" class="std-tab" data-std-tab="check" aria-selected="false">🧪 Проверка</button>
+    </div>
+    <div class="std-dialog-body">
+        <div class="std-dialog-dust" aria-hidden="true"></div>
+
+        <section class="std-pane" data-std-pane="rules" role="tabpanel">
+            <label class="checkbox_label" for="std_enabled">
+                <input type="checkbox" id="std_enabled">
+                <span>Включить расширение</span>
+            </label>
+
+            <label class="checkbox_label" for="std_autofix">
+                <input type="checkbox" id="std_autofix">
+                <span>Молча править технический мусор</span>
+            </label>
+
+            <label class="checkbox_label" for="std_latin">
+                <input type="checkbox" id="std_latin">
+                <span>Подсвечивать латинские слова в русском тексте</span>
+            </label>
+
+            <label class="checkbox_label" for="std_exotic">
+                <input type="checkbox" id="std_exotic">
+                <span>Подсвечивать иероглифы и чужие письменности</span>
+            </label>
+
+            <label class="checkbox_label" for="std_automodel">
+                <input type="checkbox" id="std_automodel">
+                <span>Сразу переводить найденное моделью</span>
+            </label>
+
+            <hr class="std-hr">
+
+            <label for="std_quick" class="std-label">Кнопка «проверить последний ответ»</label>
+            <select id="std_quick" class="text_pole">
+                <option value="inline">У кнопки отправки</option>
+                <option value="float">Плавающая в чате</option>
+                <option value="off">Выключена</option>
+            </select>
+
+            <small class="std-hint">
+                Код, html-теги, &#123;&#123;макросы&#125;&#125;, [IMG:…], ссылки и слэш-команды не трогаются.
+                Нажми на подсвеченное слово в сообщении — появится «Перевести / Удалить / Оставить».
+            </small>
+        </section>
+
+        <section class="std-pane" data-std-pane="model" role="tabpanel" hidden>
+            <label for="std_profile" class="std-label">Модель для перевода</label>
+            <select id="std_profile" class="text_pole"></select>
+            <small class="std-hint">Профиль подключения из Connection Manager. Если пусто — используется текущее подключение чата.</small>
+
+            <label for="std_lang" class="std-label">Целевой язык</label>
+            <input type="text" id="std_lang" class="text_pole" placeholder="русский">
+
+            <label for="std_maxtokens" class="std-label">Лимит токенов на ответ модели</label>
+            <input type="number" id="std_maxtokens" class="text_pole" min="120" max="4000" step="50">
+
+            <label for="std_ignore" class="std-label">Не подсвечивать слова</label>
+            <textarea id="std_ignore" class="text_pole" rows="2" placeholder="constellation, canon, ship"></textarea>
+            <small class="std-hint">Через запятую. Сюда попадает всё, на что нажали «Оставить».</small>
+        </section>
+
+        <section class="std-pane" data-std-pane="check" role="tabpanel" hidden>
+            <div class="std-row">
+                <button type="button" id="std_run_last" class="menu_button">Проверить последний ответ</button>
+                <button type="button" id="std_run_recent" class="menu_button">Проверить последние 5</button>
+                <button type="button" id="std_clear_log" class="menu_button">Очистить журнал</button>
+            </div>
+
+            <hr class="std-hr">
+
+            <label for="std_test_input" class="std-label">Тестовый текст</label>
+            <textarea id="std_test_input" class="text_pole" rows="4" placeholder="Вставь сюда ответ, который хочешь проверить"></textarea>
+            <button type="button" id="std_test_run" class="menu_button">Проверить</button>
+            <pre id="std_test_out" class="std-test-out" aria-live="polite"></pre>
+        </section>
+    </div>
+    <div class="std-dialog-foot">
+        <div id="std_log" class="std-log" aria-live="polite">Пока пусто</div>
+    </div>
+</dialog>

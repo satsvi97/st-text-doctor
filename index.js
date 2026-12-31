@@ -19,7 +19,7 @@ import { ConnectionManagerRequestService } from '../../shared.js';
 import { analyze, findHighlights, removeFlagged, HIT_LABELS, FLAG_LABELS } from './cleaner.js';
 
 const MODULE_NAME = 'st-text-doctor';
-const EXT_VERSION = '0.4.0';
+const EXT_VERSION = '0.5.0';
 const LOG_LIMIT = 20;
 const IGNORE_LIMIT = 300;
 
@@ -788,6 +788,104 @@ function bindUi() {
     renderLog();
     fillProfiles();
 
+    // ---- Окно настроек: компактная карточка в списке + <dialog> с вкладками ----
+    const settingsDialog = document.getElementById('std_settings_dialog');
+    if (settingsDialog && settingsDialog.parentElement !== document.body) {
+        document.body.appendChild(settingsDialog);
+    }
+    const updateStdState = () => {
+        const text = settings.enabled ? 'включён' : 'выключен';
+        for (const id of ['std_teaser_state', 'std_dialog_state']) {
+            const el = document.getElementById(id);
+            if (el) {
+                el.textContent = text;
+                el.classList.toggle('is-off', !settings.enabled);
+            }
+        }
+    };
+    const setStdTab = (name, animate = true) => {
+        if (!settingsDialog) return;
+        const tabs = Array.from(settingsDialog.querySelectorAll('[data-std-tab]'));
+        const prev = settingsDialog.querySelector('.std-tab.on')?.dataset.stdTab || 'rules';
+        tabs.forEach((b) => {
+            const on = b.dataset.stdTab === name;
+            b.classList.toggle('on', on);
+            b.setAttribute('aria-selected', on ? 'true' : 'false');
+        });
+        const oldPane = settingsDialog.querySelector(`[data-std-pane="${prev}"]`);
+        const newPane = settingsDialog.querySelector(`[data-std-pane="${name}"]`);
+        settingsDialog.querySelectorAll('[data-std-pane]').forEach((pane) => {
+            if (pane !== oldPane && pane !== newPane) pane.hidden = true;
+        });
+        if (!newPane) return;
+        const reduce = (() => { try { return window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch { return false; } })();
+        const canAnimate = animate && prev !== name && oldPane && !oldPane.hidden && settingsDialog.open
+            && !reduce && typeof newPane.animate === 'function';
+        if (!canAnimate) {
+            if (oldPane) oldPane.hidden = true;
+            newPane.hidden = false;
+            return;
+        }
+        const order = tabs.map((b) => b.dataset.stdTab);
+        const dir = order.indexOf(name) >= order.indexOf(prev) ? 1 : -1;
+        const body = settingsDialog.querySelector('.std-dialog-body');
+        if (body) body.scrollTop = 0;
+        // старая вкладка выходит из потока, чтобы новая не прыгала вниз на время слайда
+        oldPane.hidden = false;
+        newPane.hidden = false;
+        oldPane.style.position = 'absolute';
+        oldPane.style.left = '16px';
+        oldPane.style.right = '16px';
+        oldPane.style.top = '14px';
+        oldPane.style.pointerEvents = 'none';
+        const dist = 26;
+        const out = oldPane.animate(
+            [{ opacity: 1, transform: 'translateX(0)' }, { opacity: 0, transform: `translateX(${-dir * dist}px)` }],
+            { duration: 150, easing: 'ease-in', fill: 'forwards' },
+        );
+        const inn = newPane.animate(
+            [{ opacity: 0, transform: `translateX(${dir * dist}px)` }, { opacity: 1, transform: 'translateX(0)' }],
+            { duration: 280, easing: 'cubic-bezier(.22,1,.36,1)', fill: 'backwards' },
+        );
+        const token = String((Number(settingsDialog.dataset.stdTabToken) || 0) + 1);
+        settingsDialog.dataset.stdTabToken = token;
+        const settle = () => {
+            if (settingsDialog.dataset.stdTabToken !== token) return;
+            oldPane.hidden = true;
+            oldPane.style.position = '';
+            oldPane.style.left = '';
+            oldPane.style.right = '';
+            oldPane.style.top = '';
+            oldPane.style.pointerEvents = '';
+            try { out.cancel(); inn.cancel(); } catch { /* уже отменены */ }
+        };
+        Promise.allSettled([out.finished, inn.finished]).then(settle, settle);
+    };
+    const openStdSettings = (tab) => {
+        if (!settingsDialog) return;
+        if (tab) setStdTab(tab, false);
+        if (!settingsDialog.open) {
+            if (typeof settingsDialog.showModal === 'function') settingsDialog.showModal();
+            else settingsDialog.setAttribute('open', '');
+        }
+    };
+    const closeStdSettings = () => {
+        if (!settingsDialog) return;
+        if (typeof settingsDialog.close === 'function' && settingsDialog.open) settingsDialog.close();
+        else settingsDialog.removeAttribute('open');
+    };
+    document.getElementById('std_open_settings')?.addEventListener('click', () => openStdSettings());
+    document.getElementById('std_close_settings')?.addEventListener('click', closeStdSettings);
+    settingsDialog?.addEventListener('click', (event) => {
+        if (event.target === settingsDialog) {
+            closeStdSettings();
+            return;
+        }
+        const tabBtn = event.target.closest?.('[data-std-tab]');
+        if (tabBtn) setStdTab(tabBtn.dataset.stdTab);
+    });
+    updateStdState();
+
     const bindCheck = (id, key) => {
         const el = document.getElementById(id);
         if (!el) return;
@@ -795,6 +893,7 @@ function bindUi() {
         el.addEventListener('change', () => {
             settings[key] = el.checked;
             persist();
+            if (key === 'enabled') updateStdState();
         });
     };
 
