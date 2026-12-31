@@ -19,9 +19,81 @@ import { ConnectionManagerRequestService } from '../../shared.js';
 import { analyze, findHighlights, removeFlagged, HIT_LABELS, FLAG_LABELS } from './cleaner.js';
 
 const MODULE_NAME = 'st-text-doctor';
-const EXT_VERSION = '0.3.0';
+const EXT_VERSION = '0.4.0';
 const LOG_LIMIT = 20;
 const IGNORE_LIMIT = 300;
+
+/* ------------------------------------------------------------------ */
+/* Мелкие помощники UI: движение, кольцо → галочка                     */
+/* ------------------------------------------------------------------ */
+
+function prefersReducedMotion() {
+    try { return window.matchMedia('(prefers-reduced-motion: reduce)').matches; } catch { return false; }
+}
+
+const ACTION_ICON_HTML = '<span class="std-ico" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false">'
+    + '<circle class="std-ico-track" cx="12" cy="12" r="8.5"/>'
+    + '<circle class="std-ico-arc" cx="12" cy="12" r="8.5"/>'
+    + '<path class="std-ico-check" d="M7.5 12.5l3 3 6-6.5"/>'
+    + '<path class="std-ico-x" d="M8.5 8.5l7 7M15.5 8.5l-7 7"/>'
+    + '</svg></span>';
+
+function ensureActionIcon(el) {
+    if (el && !el.querySelector(':scope > .std-ico')) el.insertAdjacentHTML('afterbegin', ACTION_ICON_HTML);
+}
+
+/** Кольцо загрузки → галочка/крестик на любой кнопке. */
+function setActionState(el, state, resetMs = 1100) {
+    if (!el) return;
+    ensureActionIcon(el);
+    clearTimeout(el._stdResetTimer);
+    el.dataset.stdState = state;
+    el.setAttribute('aria-busy', state === 'busy' ? 'true' : 'false');
+    el.classList.toggle('is-busy', state === 'busy');
+    if (state === 'done' || state === 'error') {
+        el._stdResetTimer = setTimeout(() => {
+            if (el.dataset.stdState === state) el.dataset.stdState = 'idle';
+        }, resetMs);
+    }
+}
+
+/** Морфинг подписи: ушла в blur/вниз, вернулась. */
+function morphText(el, text, ms = 170) {
+    if (!el) return;
+    const prev = el.textContent;
+    if (prev === text) return;
+    if (prefersReducedMotion() || typeof el.animate !== 'function') {
+        el.textContent = text;
+        return;
+    }
+    const token = String((Number(el.dataset.stdMorphToken) || 0) + 1);
+    el.dataset.stdMorphToken = token;
+    const out = el.animate(
+        [{ opacity: 1, filter: 'blur(0)', transform: 'translateY(0)' }, { opacity: 0, filter: 'blur(3px)', transform: 'translateY(-2px)' }],
+        { duration: Math.round(ms * 0.5), easing: 'ease-in', fill: 'forwards' },
+    );
+    out.finished.then(() => {
+        if (el.dataset.stdMorphToken !== token) return;
+        el.textContent = text;
+        const back = el.animate(
+            [{ opacity: 0, filter: 'blur(3px)', transform: 'translateY(2px)' }, { opacity: 1, filter: 'blur(0)', transform: 'translateY(0)' }],
+            { duration: Math.round(ms * 0.7), easing: 'cubic-bezier(.22,1,.36,1)' },
+        );
+        back.finished.then(() => { if (el.dataset.stdMorphToken === token) out.cancel?.(); }).catch(() => {});
+    }).catch(() => { if (el.dataset.stdMorphToken === token) el.textContent = text; });
+}
+
+/** Обновление подсветки/плашки одним кадром, без дублей. */
+const refreshPending = new Map();
+function scheduleRefresh(mesId) {
+    if (refreshPending.has(mesId)) return;
+    const raf = requestAnimationFrame(() => {
+        refreshPending.delete(mesId);
+        highlightRendered(mesId);
+        renderBar(mesId);
+    });
+    refreshPending.set(mesId, raf);
+}
 
 const defaultSettings = Object.freeze({
     enabled: true,
@@ -211,10 +283,7 @@ async function commitMessage(mesId) {
         saveChatDebounced();
     }
     updateMessageBlock(mesId, message);
-    setTimeout(() => {
-        highlightRendered(mesId);
-        renderBar(mesId);
-    }, 40);
+    scheduleRefresh(mesId);
 }
 
 function analyzeOptions() {
@@ -273,10 +342,7 @@ async function processMessage(mesId, options = {}) {
             what: result.hits.map((hit) => `${HIT_LABELS[hit.id] || hit.id} ×${hit.count}`).join(', '),
         });
     } else {
-        setTimeout(() => {
-            highlightRendered(mesId);
-            renderBar(mesId);
-        }, 40);
+        scheduleRefresh(mesId);
     }
 
     if (flags.length && settings.autoModel && result.fragments.length) {
@@ -300,8 +366,7 @@ async function processMessage(mesId, options = {}) {
         });
     }
 
-    highlightRendered(mesId);
-    renderBar(mesId);
+    scheduleRefresh(mesId);
 
     return { flags, fixed: fixedNow, hits: result.hits };
 }
@@ -337,13 +402,40 @@ function mesRoot(mesId) {
     return mesElement(mesId)?.querySelector('.mes_text') ?? null;
 }
 
-function collectTextNodes(root) {
+function escapeRegExp(value) {
+    return String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function makeHighlightSpan(word, kind) {
+    const span = document.createElement('span');
+    span.className = `${HIGHLIGHT_CLASS} std-hl-${kind}`;
+    span.textContent = word;
+    span.dataset.stdWord = word;
+    span.dataset.stdKind = kind;
+    span.title = HIGHLIGHT_TITLES[kind] || 'Подозрительный фрагмент';
+    span.setAttribute('role', 'button');
+    span.tabIndex = 0;
+    span.setAttribute('aria-label', `${HIGHLIGHT_TITLES[kind] || 'Подозрительный фрагмент'}: ${word}`);
+    return span;
+}
+
+/**
+ * Один проход TreeWalker'ом на всё сообщение вместо отдельного обхода
+ * на каждое слово/вхождение. Не трогает код, макросы и уже обёрнутое.
+ */
+function wrapMarks(root, marks) {
+    const kinds = new Map();
+    for (const mark of marks) {
+        if (mark?.text && !kinds.has(mark.text)) kinds.set(mark.text, mark.kind);
+    }
+    if (!kinds.size) return;
+    const words = [...kinds.keys()].sort((a, b) => b.length - a.length);
+    const pattern = new RegExp(words.map(escapeRegExp).join('|'), 'g');
+    const counts = new Map();
+
     const nodes = [];
-    if (!root) return nodes;
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
         acceptNode(node) {
-            const value = node.nodeValue;
-            if (!value || !value.trim()) return NodeFilter.FILTER_REJECT;
             const parent = node.parentElement;
             if (!parent) return NodeFilter.FILTER_REJECT;
             if (parent.closest('code, pre, script, style, .std-hl, .std-bar')) return NodeFilter.FILTER_REJECT;
@@ -351,38 +443,39 @@ function collectTextNodes(root) {
         },
     });
     while (walker.nextNode()) nodes.push(walker.currentNode);
-    return nodes;
-}
 
-function wrapFirstOccurrence(root, word, kind) {
-    for (const node of collectTextNodes(root)) {
-        const value = node.nodeValue;
-        const index = value.indexOf(word);
-        if (index === -1) continue;
-
-        const span = document.createElement('span');
-        span.className = `${HIGHLIGHT_CLASS} std-hl-${kind}`;
-        span.textContent = word;
-        span.dataset.stdWord = word;
-        span.dataset.stdKind = kind;
-        span.title = HIGHLIGHT_TITLES[kind] || 'Подозрительный фрагмент';
-
-        const fragment = document.createDocumentFragment();
-        if (index > 0) fragment.appendChild(document.createTextNode(value.slice(0, index)));
-        fragment.appendChild(span);
-        const tail = value.slice(index + word.length);
-        if (tail) fragment.appendChild(document.createTextNode(tail));
-
-        node.replaceWith(fragment);
-        return true;
+    for (const node of nodes) {
+        if (!node.isConnected) continue;
+        const value = node.nodeValue || '';
+        pattern.lastIndex = 0;
+        let match;
+        let last = 0;
+        let fragment = null;
+        while ((match = pattern.exec(value))) {
+            const word = match[0];
+            const kind = kinds.get(word);
+            if (!kind) continue;
+            const seen = counts.get(word) || 0;
+            if (seen >= 12) continue;
+            counts.set(word, seen + 1);
+            if (!fragment) fragment = document.createDocumentFragment();
+            if (match.index > last) fragment.appendChild(document.createTextNode(value.slice(last, match.index)));
+            fragment.appendChild(makeHighlightSpan(word, kind));
+            last = match.index + word.length;
+        }
+        if (fragment) {
+            if (last < value.length) fragment.appendChild(document.createTextNode(value.slice(last)));
+            node.replaceWith(fragment);
+        }
     }
-    return false;
 }
 
 function clearHighlights(mesId) {
     const root = mesRoot(mesId);
     if (!root) return;
-    for (const span of root.querySelectorAll(`.${HIGHLIGHT_CLASS}`)) {
+    const spans = root.querySelectorAll(`.${HIGHLIGHT_CLASS}`);
+    if (!spans.length) return;
+    for (const span of spans) {
         span.replaceWith(document.createTextNode(span.textContent));
     }
     root.normalize();
@@ -410,12 +503,7 @@ function highlightRendered(mesId) {
         ignore: settings.ignoreWords,
     }).filter((mark) => (mark.kind === 'foreign-script' ? settings.highlightExotic : true));
 
-    for (const mark of marks) {
-        let guard = 0;
-        while (wrapFirstOccurrence(root, mark.text, mark.kind) && guard++ < 12) {
-            // оборачиваем все вхождения
-        }
-    }
+    wrapMarks(root, marks);
 }
 
 /* ------------------------------------------------------------------ */
@@ -428,53 +516,67 @@ function renderBar(mesId) {
     if (!message || !block) return;
 
     const meta = message.extra?.[MODULE_NAME];
-    const existing = block.querySelector('.std-bar');
-    if (existing) existing.remove();
-    if (!meta || meta.hidden) return;
+    const flags = (meta?.flags || []).filter((flag) => flag.count > 0);
+    const fixed = meta?.fixed || 0;
+    const visible = meta && !meta.hidden && (flags.length || fixed);
+    let bar = block.querySelector('.std-bar');
+    if (!visible) {
+        bar?.remove();
+        return;
+    }
 
-    const flags = (meta.flags || []).filter((flag) => flag.count > 0);
-    const fixed = meta.fixed || 0;
-    if (!flags.length && !fixed) return;
+    if (!bar) {
+        bar = document.createElement('div');
+        bar.className = 'std-bar';
+        bar.setAttribute('role', 'status');
+        const label = document.createElement('span');
+        label.className = 'std-bar-label';
+        bar.appendChild(label);
+        const fixBtn = makeBarButton('Перевести', () => runModelFix(mesId), { busy: true, act: 'fix' });
+        const stripBtn = makeBarButton('Вычистить', () => runLocalStrip(mesId), { busy: true, act: 'strip' });
+        const hideBtn = makeBarButton('Скрыть', () => {
+            if (message.extra?.[MODULE_NAME]) message.extra[MODULE_NAME].hidden = true;
+            clearHighlights(mesId);
+            bar.remove();
+            persist();
+        }, { act: 'hide' });
+        bar.append(fixBtn, stripBtn, hideBtn);
+        block.appendChild(bar);
+    }
 
-    const bar = document.createElement('div');
-    bar.className = 'std-bar';
-
-    const label = document.createElement('span');
-    label.className = 'std-bar-label';
+    const label = bar.querySelector('.std-bar-label');
     const parts = [];
-    if (flags.length) {
-        parts.push(`спорное: ${formatFlags(flags)}`);
-    }
+    if (flags.length) parts.push(`спорное: ${formatFlags(flags)}`);
     if (fixed) parts.push(`починено молча: ${fixed}`);
-    label.textContent = `Текст-доктор — ${parts.join('; ')}`;
-    bar.appendChild(label);
+    const text = `Текст-доктор — ${parts.join('; ')}`;
+    if (label && label.textContent !== text) morphText(label, text);
 
-    if (flags.length) {
-        bar.appendChild(makeBarButton('Перевести', () => runModelFix(mesId)));
-        bar.appendChild(makeBarButton('Вычистить', () => runLocalStrip(mesId)));
-    }
-    bar.appendChild(makeBarButton('Скрыть', () => {
-        if (message.extra?.[MODULE_NAME]) message.extra[MODULE_NAME].hidden = true;
-        clearHighlights(mesId);
-        bar.remove();
-        persist();
-    }));
-
-    block.appendChild(bar);
+    const fixBtn = bar.querySelector('[data-std-act="fix"]');
+    const stripBtn = bar.querySelector('[data-std-act="strip"]');
+    if (fixBtn) fixBtn.hidden = !flags.length;
+    if (stripBtn) stripBtn.hidden = !flags.length;
 }
 
-function makeBarButton(text, onClick) {
+function makeBarButton(text, onClick, { busy = false, act = '' } = {}) {
     const button = document.createElement('button');
     button.className = 'std-bar-btn';
     button.type = 'button';
     button.textContent = text;
-    button.addEventListener('click', (event) => {
+    if (busy) ensureActionIcon(button);
+    if (act) button.dataset.stdAct = act;
+    button.addEventListener('click', async (event) => {
         event.preventDefault();
         event.stopPropagation();
-        Promise.resolve(onClick()).catch((err) => {
+        if (button.dataset.stdState === 'busy') return;
+        if (busy) setActionState(button, 'busy');
+        try {
+            await onClick();
+            if (busy) setActionState(button, 'done');
+        } catch (err) {
             console.warn('ST Text Doctor:', err);
-            toastr?.error?.(`Текст-доктор: ${err.message}`);
-        });
+            if (busy) setActionState(button, 'error');
+            toastr?.error?.(`Текст-доктор: ${err.message || err}`);
+        }
     });
     return button;
 }
@@ -509,11 +611,16 @@ async function runLocalStrip(mesId) {
 /* ------------------------------------------------------------------ */
 
 let popup = null;
+let popupAnchor = null;
 
 function closePopup() {
     if (popup) {
         popup.remove();
         popup = null;
+        if (popupAnchor?.isConnected) {
+            try { popupAnchor.focus({ preventScroll: true }); } catch { /* ignore */ }
+        }
+        popupAnchor = null;
     }
 }
 
@@ -524,9 +631,12 @@ function openPopup(span, event) {
 
     const word = span.dataset.stdWord || span.textContent;
     const kind = span.dataset.stdKind || 'latin-word';
+    popupAnchor = span;
 
     popup = document.createElement('div');
     popup.className = 'std-popup';
+    popup.setAttribute('role', 'menu');
+    popup.setAttribute('aria-label', `Действия со словом «${word}»`);
 
     const head = document.createElement('div');
     head.className = 'std-popup-head';
@@ -559,28 +669,37 @@ function openPopup(span, event) {
         }],
     ];
 
-    for (const [label, handler] of actions) {
+    actions.forEach(([label, handler], index) => {
         const button = document.createElement('button');
         button.type = 'button';
         button.className = 'std-popup-btn';
         button.textContent = label;
+        if (index < 2) ensureActionIcon(button);
+        button.setAttribute('role', 'menuitem');
+        button.style.setProperty('--std-i', String(index));
         button.addEventListener('click', async (clickEvent) => {
             clickEvent.preventDefault();
             clickEvent.stopPropagation();
+            if (button.disabled) return;
             button.disabled = true;
+            const asyncAction = index < 2;
+            if (asyncAction) setActionState(button, 'busy');
             try {
                 await handler();
+                if (asyncAction) setActionState(button, 'done');
                 closePopup();
             } catch (err) {
                 console.warn('ST Text Doctor:', err);
                 toastr?.error?.(`Текст-доктор: ${err.message || err}`);
                 button.disabled = false;
+                if (asyncAction) setActionState(button, 'error');
             }
         });
         popup.appendChild(button);
-    }
+    });
 
     document.body.appendChild(popup);
+    popup.querySelector('.std-popup-btn')?.focus({ preventScroll: true });
     const rect = span.getBoundingClientRect();
     const popupRect = popup.getBoundingClientRect();
     let left = rect.left + window.scrollX;
@@ -722,12 +841,16 @@ function bindUi() {
         });
     }
 
-    document.getElementById('std_run_last')?.addEventListener('click', () => {
-        void runLastManual();
+    for (const id of ['std_run_last', 'std_run_recent', 'std_test_run']) {
+        ensureActionIcon(document.getElementById(id));
+    }
+
+    document.getElementById('std_run_last')?.addEventListener('click', (event) => {
+        void runLastManual(event.currentTarget);
     });
 
-    document.getElementById('std_run_recent')?.addEventListener('click', () => {
-        void runRecentManual(5);
+    document.getElementById('std_run_recent')?.addEventListener('click', (event) => {
+        void runRecentManual(5, event.currentTarget);
     });
 
     const quick = document.getElementById('std_quick');
@@ -740,10 +863,11 @@ function bindUi() {
         });
     }
 
-    document.getElementById('std_test_run')?.addEventListener('click', () => {
+    document.getElementById('std_test_run')?.addEventListener('click', (event) => {
         const input = document.getElementById('std_test_input');
         const output = document.getElementById('std_test_out');
         if (!input || !output) return;
+        setActionState(event.currentTarget, 'done', 800);
         const result = analyze(String(input.value || ''), analyzeOptions());
         const marks = findHighlights(result.text, { flagLatin: settings.highlightLatin, ignore: settings.ignoreWords });
         const lines = [];
@@ -772,16 +896,22 @@ function bindUi() {
 /**
  * Ручная проверка последнего ответа персонажа с человеческим отчётом.
  */
-async function runLastManual() {
+async function runLastManual(trigger = null) {
+    if (trigger?.dataset.stdState === 'busy') return;
+    if (trigger) setActionState(trigger, 'busy');
     try {
         const ctx = getContext();
         const id = findLastCharacterMessage(ctx.chat || []);
         if (id < 0) {
             toastr?.info?.('Нет ответа персонажа для проверки', 'Текст-доктор');
+            if (trigger) setActionState(trigger, 'error');
             return;
         }
         const summary = await processMessage(id, { manual: true });
-        if (!summary) return;
+        if (!summary) {
+            if (trigger) setActionState(trigger, 'error');
+            return;
+        }
 
         const parts = [];
         if (summary.hits.length) {
@@ -792,20 +922,25 @@ async function runLastManual() {
         }
         if (!parts.length) parts.push('Чисто, придраться не к чему.');
         toastr?.info?.(parts.join('; '), 'Текст-доктор');
+        if (trigger) setActionState(trigger, 'done');
 
-        mesElement(id)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        mesElement(id)?.scrollIntoView({ block: 'nearest', behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
     } catch (err) {
         console.warn('ST Text Doctor:', err);
+        if (trigger) setActionState(trigger, 'error');
         toastr?.error?.(`Текст-доктор: ${err.message || err}`, 'Текст-доктор');
     }
 }
 
 /** Ручная проверка конкретного сообщения (кнопка в его шапке). */
-async function runMessageManual(mesId) {
+async function runMessageManual(mesId, trigger = null) {
+    if (trigger?.dataset.stdState === 'busy') return;
+    if (trigger) setActionState(trigger, 'busy');
     try {
         const summary = await processMessage(mesId, { manual: true });
         if (!summary) {
             toastr?.info?.('Это сообщение проверять не нужно', 'Текст-доктор');
+            if (trigger) setActionState(trigger, 'error');
             return;
         }
         const parts = [];
@@ -815,15 +950,19 @@ async function runMessageManual(mesId) {
         if (summary.flags.length) parts.push('найдено: ' + formatFlags(summary.flags));
         if (!parts.length) parts.push('Чисто, придраться не к чему.');
         toastr?.info?.(parts.join('; '), `Текст-доктор · #${mesId}`);
-        mesElement(mesId)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+        if (trigger) setActionState(trigger, 'done');
+        mesElement(mesId)?.scrollIntoView({ block: 'nearest', behavior: prefersReducedMotion() ? 'auto' : 'smooth' });
     } catch (err) {
         console.warn('ST Text Doctor:', err);
+        if (trigger) setActionState(trigger, 'error');
         toastr?.error?.(`Текст-доктор: ${err.message || err}`, 'Текст-доктор');
     }
 }
 
 /** Проверка нескольких последних ответов персонажа. */
-async function runRecentManual(limit = 5) {
+async function runRecentManual(limit = 5, trigger = null) {
+    if (trigger?.dataset.stdState === 'busy') return;
+    if (trigger) setActionState(trigger, 'busy');
     try {
         const chat = getContext().chat || [];
         let checked = 0;
@@ -845,6 +984,7 @@ async function runRecentManual(limit = 5) {
         }
         if (!checked) {
             toastr?.info?.('Нет ответов персонажа для проверки', 'Текст-доктор');
+            if (trigger) setActionState(trigger, 'error');
             return;
         }
         const parts = [`проверено ответов: ${checked}`];
@@ -853,8 +993,10 @@ async function runRecentManual(limit = 5) {
         if (fixedTotal) parts.push(`починено молча: ${fixedTotal}`);
         if (!found.length && !fixedTotal) parts.push('чисто');
         toastr?.info?.(parts.join('; '), 'Текст-доктор');
+        if (trigger) setActionState(trigger, 'done');
     } catch (err) {
         console.warn('ST Text Doctor:', err);
+        if (trigger) setActionState(trigger, 'error');
         toastr?.error?.(`Текст-доктор: ${err.message || err}`, 'Текст-доктор');
     }
 }
@@ -877,6 +1019,7 @@ function ensureMessageButtons() {
         button.className = `mes_button ${MES_CHECK_CLASS} fa-solid fa-user-doctor`;
         button.title = 'Текст-доктор: проверить это сообщение';
         button.setAttribute('role', 'button');
+        button.setAttribute('aria-label', 'Текст-доктор: проверить это сообщение');
         button.setAttribute('tabindex', '0');
         const extra = buttons.querySelector('.extraMesButtons');
         if (extra) buttons.insertBefore(button, extra);
@@ -899,17 +1042,18 @@ function applyQuickButton() {
     button.className = 'std-quick-btn interactable';
     button.title = 'Текст-доктор: проверить последний ответ';
     button.setAttribute('role', 'button');
+    button.setAttribute('aria-label', 'Текст-доктор: проверить последний ответ');
     button.setAttribute('tabindex', '0');
     button.innerHTML = '<i class="fa-solid fa-user-doctor"></i>';
     button.addEventListener('click', (event) => {
         event.preventDefault();
         event.stopPropagation();
-        void runLastManual();
+        void runLastManual(button);
     });
     button.addEventListener('keydown', (event) => {
         if (event.key === 'Enter' || event.key === ' ') {
             event.preventDefault();
-            void runLastManual();
+            void runLastManual(button);
         }
     });
 
@@ -943,7 +1087,7 @@ document.addEventListener('click', (event) => {
         event.preventDefault();
         event.stopPropagation();
         const mesId = Number(checkButton.closest('.mes')?.getAttribute('mesid'));
-        if (Number.isFinite(mesId)) void runMessageManual(mesId);
+        if (Number.isFinite(mesId)) void runMessageManual(mesId, checkButton);
         return;
     }
     const span = event.target.closest?.(`.${HIGHLIGHT_CLASS}`);
@@ -957,7 +1101,26 @@ document.addEventListener('click', (event) => {
 }, true);
 
 document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape') closePopup();
+    if (event.key === 'Escape') {
+        if (popup) {
+            event.preventDefault();
+            closePopup();
+        }
+        return;
+    }
+    if (event.key !== 'Enter' && event.key !== ' ') return;
+    const checkButton = event.target.closest?.(`.${MES_CHECK_CLASS}`);
+    if (checkButton) {
+        event.preventDefault();
+        const mesId = Number(checkButton.closest('.mes')?.getAttribute('mesid'));
+        if (Number.isFinite(mesId)) void runMessageManual(mesId, checkButton);
+        return;
+    }
+    const span = event.target.closest?.(`.${HIGHLIGHT_CLASS}`);
+    if (span) {
+        event.preventDefault();
+        openPopup(span, event);
+    }
 });
 
 jQuery(async function () {
@@ -972,15 +1135,15 @@ jQuery(async function () {
             processMessage(mesId).catch((err) => console.warn('ST Text Doctor: processMessage', err));
         });
         ctx.eventSource.on(ctx.eventTypes.CHARACTER_MESSAGE_RENDERED, (mesId) => {
-            setTimeout(() => {
+            requestAnimationFrame(() => {
                 highlightRendered(mesId);
                 renderBar(mesId);
                 ensureMessageButtons();
-            }, 40);
+            });
         });
         ctx.eventSource.on(ctx.eventTypes.CHAT_CHANGED, () => {
             closePopup();
-            setTimeout(ensureMessageButtons, 150);
+            requestAnimationFrame(ensureMessageButtons);
         });
         ensureMessageButtons();
 
@@ -991,4 +1154,4 @@ jQuery(async function () {
 });
 
 // Отладка из консоли
-window.STTextDoctor = { analyze, findHighlights, removeFlagged, processMessage, getSettings, highlightRendered, renderBar, runRecentManual };
+window.STTextDoctor = { version: EXT_VERSION, analyze, findHighlights, removeFlagged, processMessage, getSettings, highlightRendered, renderBar, runRecentManual };

@@ -58,19 +58,19 @@
         <hr class="std-hr">
 
         <div class="std-row">
-            <button id="std_run_last" class="menu_button">Проверить последний ответ</button>
-            <button id="std_run_recent" class="menu_button">Проверить последние 5</button>
-            <button id="std_clear_log" class="menu_button">Очистить журнал</button>
+            <button type="button" id="std_run_last" class="menu_button">Проверить последний ответ</button>
+            <button type="button" id="std_run_recent" class="menu_button">Проверить последние 5</button>
+            <button type="button" id="std_clear_log" class="menu_button">Очистить журнал</button>
         </div>
 
-        <div id="std_log" class="std-log">Пока пусто</div>
+        <div id="std_log" class="std-log" aria-live="polite">Пока пусто</div>
 
         <hr class="std-hr">
 
         <label for="std_test_input" class="std-label">Тестовый текст</label>
         <textarea id="std_test_input" class="text_pole" rows="4" placeholder="Вставь сюда ответ, который хочешь проверить"></textarea>
-        <button id="std_test_run" class="menu_button">Проверить</button>
-        <pre id="std_test_out" class="std-test-out"></pre>
+        <button type="button" id="std_test_run" class="menu_button">Проверить</button>
+        <pre id="std_test_out" class="std-test-out" aria-live="polite"></pre>
 
         <small class="std-hint">
             Код, html-теги, &#123;&#123;макросы&#125;&#125;, [IMG:…], ссылки и слэш-команды не трогаются.
