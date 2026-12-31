@@ -19,7 +19,7 @@ import { ConnectionManagerRequestService } from '../../shared.js';
 import { analyze, findHighlights, removeFlagged, HIT_LABELS, FLAG_LABELS } from './cleaner.js';
 
 const MODULE_NAME = 'st-text-doctor';
-const EXT_VERSION = '0.5.0';
+const EXT_VERSION = '0.5.1';
 const LOG_LIMIT = 20;
 const IGNORE_LIMIT = 300;
 
@@ -1225,7 +1225,11 @@ document.addEventListener('keydown', (event) => {
 jQuery(async function () {
     try {
         const html = await getContext().renderExtensionTemplateAsync('third-party/st-text-doctor', 'settings');
-        jQuery('#extensions_settings2').append(html);
+        const holder = Array.from(document.querySelectorAll('#top-settings-holder'))
+            .find((h) => h.parentElement === document.body);
+        const extBtn = holder && Array.from(holder.children).find((c) => c.id === 'extensions-settings-button');
+        const host = (extBtn && extBtn.querySelector('#extensions_settings2')) || document.getElementById('extensions_settings2');
+        jQuery(host).append(html);
         bindUi();
         applyQuickButton();
 
