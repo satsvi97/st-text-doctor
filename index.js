@@ -19,7 +19,7 @@ import { ConnectionManagerRequestService } from '../../shared.js';
 import { analyze, findHighlights, removeFlagged, HIT_LABELS, FLAG_LABELS } from './cleaner.js';
 
 const MODULE_NAME = 'st-text-doctor';
-const EXT_VERSION = '0.2.3';
+const EXT_VERSION = '0.3.0';
 const LOG_LIMIT = 20;
 const IGNORE_LIMIT = 300;
 
@@ -120,10 +120,18 @@ const TRANSLATE_SYSTEM = `Ты переводчик внутри ролевой 
 Если фрагмент уже на целевом языке — верни его без изменений.`;
 
 const MESSAGE_SYSTEM = `Ты — редактор художественного текста в ролевой игре. Тебе дают JSON-объект с фрагментами ответа персонажа.
-Во фрагментах могут быть вставки на других языках (китайский, английский, корейский и т.п.), битые символы и мусор.
-Перепиши каждый фрагмент нормальным целевым языком: чужие слова переведи по смыслу, мусор убери.
+Во фрагментах могут быть вставки на других языках (китайский, английский, корейский и т.п.), битые символы, склеенные или обрезанные слова.
+Перепиши каждый фрагмент нормальным целевым языком: чужие слова переведи по смыслу, склеенные слова раздели пробелами, мусор убери.
 Сохрани смысл, стиль, имена, разметку и длину. Ничего не добавляй от себя.
 Верни строго JSON-объект с теми же ключами: {"1": "готовый фрагмент", "2": "..."}. Без markdown и пояснений.`;
+
+const TRANSLATE_HINTS = {
+    'latin-word': 'Фрагмент — отдельное слово или имя латиницей. Верни перевод или исправленное написание.',
+    'mixed-script': 'Фрагмент — слово со смесью латиницы и кириллицы (артефакт генерации). Верни только исправленное слово на целевом языке.',
+    'broken-token': 'Фрагмент — слово с лишними цифрами, символами или разделителями (артефакт). Верни только исправленное слово или несколько слов через пробел.',
+    'glued-word': 'Фрагмент — несколько слипшихся слов. Раздели их пробелами, не меняя смысл и порядок.',
+    'foreign-script': 'Фрагмент — вставка на другой письменности. Верни только перевод.',
+};
 
 /** @returns {{[key: string]: string}|null} */
 function parseJsonObject(raw) {
@@ -143,9 +151,7 @@ function parseJsonObject(raw) {
 async function translateFragment(fragment, kind) {
     const settings = getSettings();
     const system = `${TRANSLATE_SYSTEM}\nЦелевой язык: ${settings.targetLang}.`;
-    const hint = kind === 'latin-word'
-        ? `Фрагмент — отдельное слово или имя из латиницы.`
-        : `Фрагмент — вставка на другой письменности.`;
+    const hint = TRANSLATE_HINTS[kind] || TRANSLATE_HINTS['foreign-script'];
     const raw = await askModel(system, `${hint}\nФрагмент: ${fragment}`, Math.min(settings.modelMaxTokens, 300));
     return unwrapAnswer(raw);
 }
@@ -290,7 +296,7 @@ async function processMessage(mesId, options = {}) {
         pushLog({
             id: mesId,
             kind: 'check',
-            what: flags.map((flag) => `${FLAG_LABELS[flag.id] || flag.id} ×${flag.count}`).join(', '),
+            what: formatFlags(flags),
         });
     }
 
@@ -305,6 +311,22 @@ async function processMessage(mesId, options = {}) {
 /* ------------------------------------------------------------------ */
 
 const HIGHLIGHT_CLASS = 'std-hl';
+
+const HIGHLIGHT_TITLES = {
+    'latin-word': 'Латинское слово в русском тексте',
+    'foreign-script': 'Чужая письменность',
+    'mixed-script': 'Смешанные буквы в одном слове',
+    'broken-token': 'Битое слово: лишние цифры или символы',
+    'glued-word': 'Слипшиеся слова',
+};
+
+function formatFlags(flags) {
+    return flags.map((flag) => {
+        const label = FLAG_LABELS[flag.id] || flag.id;
+        const sample = flag.sample ? ` (${flag.sample})` : '';
+        return `${label} ×${flag.count}${sample}`;
+    }).join(', ');
+}
 
 function mesElement(mesId) {
     // В ST 1.12.x у сообщения нет id="messageN" — только атрибут mesid.
@@ -343,7 +365,7 @@ function wrapFirstOccurrence(root, word, kind) {
         span.textContent = word;
         span.dataset.stdWord = word;
         span.dataset.stdKind = kind;
-        span.title = kind === 'latin-word' ? 'Латинское слово в русском тексте' : 'Чужая письменность';
+        span.title = HIGHLIGHT_TITLES[kind] || 'Подозрительный фрагмент';
 
         const fragment = document.createDocumentFragment();
         if (index > 0) fragment.appendChild(document.createTextNode(value.slice(0, index)));
@@ -421,7 +443,7 @@ function renderBar(mesId) {
     label.className = 'std-bar-label';
     const parts = [];
     if (flags.length) {
-        parts.push(`спорное: ${flags.map((flag) => `${FLAG_LABELS[flag.id] || flag.id} ×${flag.count}`).join(', ')}`);
+        parts.push(`спорное: ${formatFlags(flags)}`);
     }
     if (fixed) parts.push(`починено молча: ${fixed}`);
     label.textContent = `Текст-доктор — ${parts.join('; ')}`;
@@ -704,6 +726,10 @@ function bindUi() {
         void runLastManual();
     });
 
+    document.getElementById('std_run_recent')?.addEventListener('click', () => {
+        void runRecentManual(5);
+    });
+
     const quick = document.getElementById('std_quick');
     if (quick) {
         quick.value = settings.quickButton;
@@ -762,7 +788,7 @@ async function runLastManual() {
             parts.push('почищено: ' + summary.hits.map((hit) => `${HIT_LABELS[hit.id] || hit.id} ×${hit.count}`).join(', '));
         }
         if (summary.flags.length) {
-            parts.push('найдено: ' + summary.flags.map((flag) => `${FLAG_LABELS[flag.id] || flag.id} ×${flag.count}`).join(', '));
+            parts.push('найдено: ' + formatFlags(summary.flags));
         }
         if (!parts.length) parts.push('Чисто, придраться не к чему.');
         toastr?.info?.(parts.join('; '), 'Текст-доктор');
@@ -771,6 +797,90 @@ async function runLastManual() {
     } catch (err) {
         console.warn('ST Text Doctor:', err);
         toastr?.error?.(`Текст-доктор: ${err.message || err}`, 'Текст-доктор');
+    }
+}
+
+/** Ручная проверка конкретного сообщения (кнопка в его шапке). */
+async function runMessageManual(mesId) {
+    try {
+        const summary = await processMessage(mesId, { manual: true });
+        if (!summary) {
+            toastr?.info?.('Это сообщение проверять не нужно', 'Текст-доктор');
+            return;
+        }
+        const parts = [];
+        if (summary.hits.length) {
+            parts.push('почищено: ' + summary.hits.map((hit) => `${HIT_LABELS[hit.id] || hit.id} ×${hit.count}`).join(', '));
+        }
+        if (summary.flags.length) parts.push('найдено: ' + formatFlags(summary.flags));
+        if (!parts.length) parts.push('Чисто, придраться не к чему.');
+        toastr?.info?.(parts.join('; '), `Текст-доктор · #${mesId}`);
+        mesElement(mesId)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    } catch (err) {
+        console.warn('ST Text Doctor:', err);
+        toastr?.error?.(`Текст-доктор: ${err.message || err}`, 'Текст-доктор');
+    }
+}
+
+/** Проверка нескольких последних ответов персонажа. */
+async function runRecentManual(limit = 5) {
+    try {
+        const chat = getContext().chat || [];
+        let checked = 0;
+        let fixedTotal = 0;
+        const found = [];
+        const samples = [];
+        for (let id = chat.length - 1; id >= 0 && checked < limit; id--) {
+            const message = chat[id];
+            if (!message || message.is_user || message.is_system) continue;
+            if (!String(message.mes ?? '').trim()) continue;
+            checked++;
+            const summary = await processMessage(id, { manual: true });
+            if (!summary) continue;
+            fixedTotal += summary.fixed || 0;
+            found.push(...summary.flags);
+            for (const flag of summary.flags) {
+                if (flag.sample) samples.push(flag.sample);
+            }
+        }
+        if (!checked) {
+            toastr?.info?.('Нет ответов персонажа для проверки', 'Текст-доктор');
+            return;
+        }
+        const parts = [`проверено ответов: ${checked}`];
+        if (found.length) parts.push('найдено: ' + formatFlags(found));
+        if (samples.length) parts.push('слова: ' + [...new Set(samples)].slice(0, 8).join(', '));
+        if (fixedTotal) parts.push(`починено молча: ${fixedTotal}`);
+        if (!found.length && !fixedTotal) parts.push('чисто');
+        toastr?.info?.(parts.join('; '), 'Текст-доктор');
+    } catch (err) {
+        console.warn('ST Text Doctor:', err);
+        toastr?.error?.(`Текст-доктор: ${err.message || err}`, 'Текст-доктор');
+    }
+}
+
+/* ------------------------------------------------------------------ */
+/* Кнопка проверки у каждого сообщения                                 */
+/* ------------------------------------------------------------------ */
+
+const MES_CHECK_CLASS = 'std_mes_check';
+
+function ensureMessageButtons() {
+    const chat = document.getElementById('chat');
+    if (!chat) return;
+    for (const mes of chat.querySelectorAll('.mes')) {
+        if (mes.querySelector(`.${MES_CHECK_CLASS}`)) continue;
+        if (mes.getAttribute('is_user') === 'true' || mes.getAttribute('is_system') === 'true') continue;
+        const buttons = mes.querySelector('.mes_buttons');
+        if (!buttons) continue;
+        const button = document.createElement('div');
+        button.className = `mes_button ${MES_CHECK_CLASS} fa-solid fa-user-doctor`;
+        button.title = 'Текст-доктор: проверить это сообщение';
+        button.setAttribute('role', 'button');
+        button.setAttribute('tabindex', '0');
+        const extra = buttons.querySelector('.extraMesButtons');
+        if (extra) buttons.insertBefore(button, extra);
+        else buttons.appendChild(button);
     }
 }
 
@@ -828,6 +938,14 @@ function findLastCharacterMessage(chat) {
 /* ------------------------------------------------------------------ */
 
 document.addEventListener('click', (event) => {
+    const checkButton = event.target.closest?.(`.${MES_CHECK_CLASS}`);
+    if (checkButton) {
+        event.preventDefault();
+        event.stopPropagation();
+        const mesId = Number(checkButton.closest('.mes')?.getAttribute('mesid'));
+        if (Number.isFinite(mesId)) void runMessageManual(mesId);
+        return;
+    }
     const span = event.target.closest?.(`.${HIGHLIGHT_CLASS}`);
     if (span) {
         event.preventDefault();
@@ -857,11 +975,14 @@ jQuery(async function () {
             setTimeout(() => {
                 highlightRendered(mesId);
                 renderBar(mesId);
+                ensureMessageButtons();
             }, 40);
         });
         ctx.eventSource.on(ctx.eventTypes.CHAT_CHANGED, () => {
             closePopup();
+            setTimeout(ensureMessageButtons, 150);
         });
+        ensureMessageButtons();
 
         console.log(`[ST Text Doctor] v${EXT_VERSION} загружен`);
     } catch (err) {
@@ -870,4 +991,4 @@ jQuery(async function () {
 });
 
 // Отладка из консоли
-window.STTextDoctor = { analyze, findHighlights, removeFlagged, processMessage, getSettings, highlightRendered, renderBar };
+window.STTextDoctor = { analyze, findHighlights, removeFlagged, processMessage, getSettings, highlightRendered, renderBar, runRecentManual };

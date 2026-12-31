@@ -269,7 +269,7 @@ function checkTrue(name, value) {
 {
     const text = 'Она сказала: Г\u0304рей, подожди.';
     const marks = findHighlights(text, { flagLatin: true });
-    checkTrue('комбинируемый знак пойман вместе с буквой', marks.some((m) => m.text === 'Г\u0304'));
+    checkTrue('комбинируемый знак пойман вместе со всем словом', marks.some((m) => m.text === 'Г\u0304рей' && m.kind === 'foreign-script'));
 }
 
 {
@@ -292,13 +292,19 @@ function checkTrue(name, value) {
     const text = '— Записываю в историю гильдии. Леви, запиши! «Диана поцеловала_Onацу в уг...» а, ладно.';
     check('смешанное слово распознано', JSON.stringify(mixedScriptWords(text)), JSON.stringify(['Onацу']));
     const res = analyze(text, { flagLatin: true });
-    const flag = res.flags.find((f) => f.id === 'latin-word');
-    checkTrue('есть флаг latin-word', flag);
-    check('латинская вставка посчитана', flag?.count, 1);
-    check('сэмпл содержит Onацу', flag?.sample, 'Onацу');
+    const flag = res.flags.find((f) => f.id === 'mixed-script');
+    checkTrue('есть флаг mixed-script', flag);
+    check('смешанное слово посчитано', flag?.count, 1);
+    check('сэмпл содержит слово целиком', flag?.sample, 'поцеловала_Onацу');
     const marks = findHighlights(text, { flagLatin: true });
-    check('подсвечено всё смешанное слово', marks.some((m) => m.text === 'Onацу' && m.kind === 'latin-word'), true);
+    check('подсвечено всё слово с поцеловала_Onацу', marks.some((m) => m.text === 'поцеловала_Onацу' && m.kind === 'mixed-script'), true);
     checkTrue('фрагмент для модели содержит Onацу', res.fragments.some((f) => f.includes('Onацу')));
+}
+
+{
+    // смешанное слово — артефакт даже при выключенной подсветке латиницы
+    const res = analyze('Обычный текст с именем Onацу.', { flagLatin: false });
+    checkTrue('mixed-script флагуется без flagLatin', res.flags.some((f) => f.id === 'mixed-script'));
 }
 
 {
@@ -311,7 +317,39 @@ function checkTrue(name, value) {
 {
     const text = 'Английский текст mixedСлово тоже должен ловиться, даже если вокруг всё на английском.';
     const res = analyze(text + ' The quick brown fox jumps over the lazy dog and keeps running.', { flagLatin: true });
-    checkTrue('смешанное слово ловится без условия про русский текст', res.flags.some((f) => f.id === 'latin-word'));
+    checkTrue('смешанное слово ловится без условия про русский текст', res.flags.some((f) => f.id === 'mixed-script'));
+}
+
+/* 20. Слово целиком: хвосты, цифры, разделители, слипшиеся слова */
+{
+    const text = 'Она прошептала Нацу長, потом Нацу2 и Нацу|, а потом поцеловала_Нацу.';
+    const res = analyze(text, { flagLatin: true });
+    checkTrue('флаг broken-token есть', res.flags.some((f) => f.id === 'broken-token'));
+    const marks = findHighlights(text, { flagLatin: true });
+    for (const word of ['Нацу長', 'Нацу2', 'Нацу|', 'поцеловала_Нацу']) {
+        check(`подсвечено всё слово ${word}`, marks.some((m) => m.text === word), true);
+    }
+    check('у Нацу長 тип foreign-script', marks.find((m) => m.text === 'Нацу長')?.kind, 'foreign-script');
+    check('у Нацу2 тип broken-token', marks.find((m) => m.text === 'Нацу2')?.kind, 'broken-token');
+    check('у Нацу| тип broken-token', marks.find((m) => m.text === 'Нацу|')?.kind, 'broken-token');
+    check('у поцеловала_Нацу тип broken-token', marks.find((m) => m.text === 'поцеловала_Нацу')?.kind, 'broken-token');
+    checkTrue('фрагмент для модели содержит всё слово', res.fragments.some((f) => f.includes('Нацу長')));
+}
+
+{
+    const text = 'Она вздохнула и поцеловалаДиана, а НацуУлыбнулся в ответ.';
+    const res = analyze(text, { flagLatin: true });
+    checkTrue('флаг glued-word есть', res.flags.some((f) => f.id === 'glued-word'));
+    const marks = findHighlights(text, { flagLatin: true });
+    check('подсвечено поцеловалаДиана', marks.some((m) => m.text === 'поцеловалаДиана' && m.kind === 'glued-word'), true);
+    check('подсвечено НацуУлыбнулся', marks.some((m) => m.text === 'НацуУлыбнулся' && m.kind === 'glued-word'), true);
+}
+
+{
+    const text = 'ЕвроСоюз и Санкт-Петербург — это кто-то из **важных** людей, ~~нарочно~~ и _красиво_.';
+    const res = analyze(text, { flagLatin: true });
+    check('нормальные слова и markdown не флагуются', res.flags.length, 0);
+    check('нормальные слова не подсвечиваются', findHighlights(text, { flagLatin: true }).length, 0);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

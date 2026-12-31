@@ -19,12 +19,32 @@
     border-bottom: 2px solid #ff5252;
 }
 
+.std-hl-mixed-script {
+    background: rgba(255, 120, 40, 0.34);
+    border-bottom: 2px solid #ff7828;
+}
+
+.std-hl-broken-token,
+.std-hl-glued-word {
+    background: rgba(255, 214, 64, 0.30);
+    border-bottom: 2px dashed #ffd640;
+}
+
 .std-hl:hover {
     background: rgba(255, 176, 48, 0.55);
 }
 
 .std-hl-foreign-script:hover {
     background: rgba(255, 82, 82, 0.5);
+}
+
+/* кнопка проверки отдельного сообщения */
+.mes_buttons .std_mes_check {
+    cursor: pointer;
+}
+
+.mes_buttons .std_mes_check:hover {
+    color: #ffb030;
 }
 
 /* кнопка проверки: у отправки и плавающая */

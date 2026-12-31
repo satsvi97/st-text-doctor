@@ -157,7 +157,21 @@ const LATIN = /[A-Za-z]/g;
 const WORD_TOKEN_RE = /[\p{L}\p{M}]+/gu;
 const HAS_LATIN_SCRIPT = /\p{Script=Latin}/u;
 const HAS_CYRILLIC_SCRIPT = /\p{Script=Cyrillic}/u;
-const LATIN_WORD_RE = /\b[A-Za-z][A-Za-z'-]{1,}\b/g;
+const LATIN_CHAR_RE = /\p{Script=Latin}/u;
+const CYR_CHAR_RE = /\p{Script=Cyrillic}/u;
+const LETTER_RE = /\p{L}/u;
+const NUMBER_RE = /\p{N}/u;
+const LOWER_RE = /\p{Ll}/u;
+const UPPER_RE = /\p{Lu}/u;
+const LATIN_TOKEN_RE = /^\p{Script=Latin}[\p{Script=Latin}'’-]*$/u;
+const RAW_TOKEN_RE = /\S+/gu;
+const EDGE_PUNCT_RE = /^[.,!?;:…«»""''„“”‘’()[\]{}—–\-*_~#]+|[.,!?;:…«»""''„“”‘’()[\]{}—–\-*_~#]+$/gu;
+const INSIDE_JUNK_RE = /[_|\\@#$%^&+=<>~]/;
+const BAD_CATEGORY_RE = /[\p{Co}\p{Cs}\p{Cn}\p{Cf}]/u;
+const ORDINAL_RE = /^\d+-[\p{L}]+$/u;
+const CYR_TOKEN_RE = /^\p{Script=Cyrillic}[\p{Script=Cyrillic}'’-]*$/u;
+const LONG_GLUED_LETTERS = 25;
+const SHORT_GLUED_LETTERS = 9;
 
 /**
  * Слова со смешанной латиницей и кириллицей внутри одного слова: «Onацу», «пРивет».
@@ -175,10 +189,40 @@ export function mixedScriptWords(text) {
     return out;
 }
 
-function stripMixedWords(text, mixed) {
-    let out = String(text ?? '');
-    for (const word of mixed) out = out.split(word).join(' ');
-    return out;
+/**
+ * Слипшиеся кириллические слова: «поцеловалаДиана», «НацуУлыбнулся»,
+ * или очень длинное слово без пробелов. Нарочные сложные слова вроде
+ * «ЕвроСоюз» не трогаем: требуем длинный хвост с заглавной и общую длину.
+ */
+function isGluedCyrillicToken(token) {
+    if (!CYR_TOKEN_RE.test(token)) return false;
+    const chars = [...token];
+    const letters = chars.filter((ch) => LETTER_RE.test(ch));
+    if (letters.length >= LONG_GLUED_LETTERS) return true;
+    if (letters.length < SHORT_GLUED_LETTERS) return false;
+
+    let runStart = 0;
+    for (let i = 1; i < chars.length; i++) {
+        const ch = chars[i];
+        if (!LETTER_RE.test(ch)) {
+            runStart = i + 1;
+            continue;
+        }
+        const prev = chars[i - 1];
+        if (!UPPER_RE.test(ch) || !LOWER_RE.test(prev)) continue;
+
+        const before = i - runStart;
+        let afterLower = false;
+        for (let j = i + 1; j < chars.length; j++) {
+            if (LOWER_RE.test(chars[j])) {
+                afterLower = true;
+                break;
+            }
+            if (!LETTER_RE.test(chars[j])) break;
+        }
+        if (before >= 4 && afterLower) return true;
+    }
+    return false;
 }
 
 const FULLWIDTH_CHARS = {
@@ -411,40 +455,107 @@ export function cleanAuto(text) {
 /* Флаги                                                               */
 /* ------------------------------------------------------------------ */
 
-function detectFlags(text, counts, options) {
-    const flags = [];
-    const ignore = new Set((options.ignore || []).map((w) => String(w).toLowerCase()));
-    const runs = exoticRuns(text).map((run) => run.text).filter((run) => !ignore.has(run.toLowerCase()));
+function buildProseContext(prose) {
+    const cyr = countOf(prose, CYR);
+    const latin = countOf(prose, LATIN);
+    return {
+        cyr,
+        latin,
+        russian: cyr >= 3 && latin / Math.max(cyr, 1) <= 0.6,
+    };
+}
 
-    if (runs.length) {
-        flags.push({
-            id: 'foreign-script',
-            count: runs.length,
-            sample: runs[0].slice(0, 40),
-        });
+/**
+ * Классифицирует один токен. Возвращает kind/flagId или null.
+ * @param {string} token
+ * @param {{flagLatin?: boolean}} opts
+ * @param {{russian: boolean}} context
+ */
+function classifyToken(token, opts, context) {
+    if (!token) return null;
+    const chars = [...token];
+    const hasLetter = chars.some((ch) => LETTER_RE.test(ch));
+    const hasDigit = chars.some((ch) => NUMBER_RE.test(ch));
+    const hasLatin = chars.some((ch) => LATIN_CHAR_RE.test(ch));
+    const hasCyr = chars.some((ch) => CYR_CHAR_RE.test(ch));
+    const hasExotic = chars.some((ch) => isExoticChar(ch));
+
+    if (hasExotic) return { kind: 'foreign-script', flagId: 'foreign-script' };
+
+    // Смесь латиницы и кириллицы в одном слове — всегда артефакт, даже если
+    // подсветка латинских слов выключена.
+    if (hasLatin && hasCyr) {
+        return { kind: 'mixed-script', flagId: 'mixed-script' };
     }
 
-    if (options.flagLatin) {
-        const mixed = mixedScriptWords(text).filter((word) => !ignore.has(word.toLowerCase()));
-        let words = [];
+    if (hasLetter) {
+        const internalJunk = chars.some((ch) => INSIDE_JUNK_RE.test(ch) || BAD_CATEGORY_RE.test(ch));
+        const mixedDigits = hasDigit && !ORDINAL_RE.test(token);
+        if (internalJunk || mixedDigits) return { kind: 'broken-token', flagId: 'broken-token' };
+    }
 
-        if (counts.cyr >= 20 && counts.latin / Math.max(counts.cyr, 1) < 0.25) {
-            const rest = stripMixedWords(text, mixed);
-            words = (rest.match(LATIN_WORD_RE) || [])
-                .filter((word) => !ignore.has(word.toLowerCase()));
-        }
+    if (hasCyr && !hasLatin && isGluedCyrillicToken(token)) {
+        return { kind: 'glued-word', flagId: 'glued-word' };
+    }
 
-        const samples = [...new Set([...mixed, ...words])];
-        if (mixed.length || words.length) {
-            flags.push({
-                id: 'latin-word',
-                count: mixed.length + words.length,
-                sample: samples.slice(0, 4).join(', '),
-            });
+    if (hasLatin && !hasCyr && opts.flagLatin && context.russian && LATIN_TOKEN_RE.test(token)) {
+        const letters = chars.filter((ch) => LETTER_RE.test(ch)).length;
+        if (letters >= 2) return { kind: 'latin-word', flagId: 'latin-word' };
+    }
+
+    return null;
+}
+
+/**
+ * Находит подозрительные токены в одном куске текста (без разбора защищённых зон).
+ * @param {string} text
+ * @param {{flagLatin?: boolean, ignore?: string[]}} options
+ * @param {{russian: boolean}} context
+ * @returns {{token: string, kind: string, flagId: string}[]}
+ */
+function scanSuspiciousTokens(text, options, context) {
+    const opts = { flagLatin: false, ignore: [], ...options };
+    const ignore = new Set((opts.ignore || []).map((w) => String(w).toLowerCase()));
+    const source = String(text ?? '');
+    const issues = [];
+
+    for (const match of source.matchAll(RAW_TOKEN_RE)) {
+        const raw = match[0];
+        const token = raw.replace(EDGE_PUNCT_RE, '');
+        if (!token) continue;
+        if (ignore.has(token.toLowerCase())) continue;
+        const issue = classifyToken(token, opts, context);
+        if (issue) issues.push({ token, ...issue });
+    }
+
+    return issues;
+}
+
+/**
+ * Уникальные подозрительные токены всего текста (защищённые зоны пропускаются).
+ * @param {string} text
+ * @param {{flagLatin?: boolean, ignore?: string[]}} [options]
+ * @returns {{token: string, kind: string, flagId: string}[]}
+ */
+export function suspiciousTokens(text, options = {}) {
+    const opts = { flagLatin: false, ignore: [], ...options };
+    const source = String(text ?? '');
+    const segments = splitSegments(source);
+    const prose = segments.filter((s) => !s.protect).map((s) => s.text).join(' ');
+    const context = buildProseContext(prose);
+    const seen = new Set();
+    const out = [];
+
+    for (const segment of segments) {
+        if (segment.protect) continue;
+        for (const issue of scanSuspiciousTokens(segment.text, opts, context)) {
+            if (seen.has(issue.token)) continue;
+            seen.add(issue.token);
+            out.push(issue);
         }
     }
 
-    return flags;
+    return out;
 }
 
 function splitSentences(text) {
@@ -517,13 +628,17 @@ export function analyze(text, options = {}) {
 
     const flags = [...strippedFlags];
     const flaggedPieces = [];
+    const prose = pieces.filter((p) => !p.protect).map((p) => p.text).join(' ');
+    const context = buildProseContext(prose);
 
     for (const piece of pieces) {
         if (piece.protect) continue;
-        const pieceFlags = detectFlags(piece.text, counts, opts);
-        if (!pieceFlags.length) continue;
+        const issues = scanSuspiciousTokens(piece.text, opts, context);
+        if (!issues.length) continue;
 
-        mergeHits(flags, pieceFlags);
+        for (const issue of issues) {
+            pushHit(flags, issue.flagId, 1, issue.token.slice(0, 40));
+        }
 
         if (exoticHeavy) {
             flaggedPieces.push(piece.text);
@@ -531,7 +646,7 @@ export function analyze(text, options = {}) {
         }
 
         for (const sentence of splitSentences(piece.text)) {
-            if (exoticRuns(sentence).length || pieceFlags.some((f) => f.id === 'latin-word')) {
+            if (scanSuspiciousTokens(sentence, opts, context).length) {
                 flaggedPieces.push(sentence);
             }
         }
@@ -588,6 +703,9 @@ export const HIT_LABELS = {
 export const FLAG_LABELS = {
     'foreign-script': 'иероглифы/чужая письменность',
     'latin-word': 'латинские слова',
+    'mixed-script': 'смешанные буквы',
+    'broken-token': 'битые слова',
+    'glued-word': 'слипшиеся слова',
 };
 
 /* ------------------------------------------------------------------ */
@@ -612,11 +730,7 @@ export function findHighlights(text, options = {}) {
     const found = new Map();
     const segments = splitSegments(source).filter((segment) => !segment.protect);
     const prose = segments.map((s) => s.text).join(' ');
-    const proseCyr = countOf(prose, CYR);
-    const proseLatin = countOf(prose, LATIN);
-    // Текст русский, если кириллицы заметно больше латиницы. Иначе это нарочная
-    // английская речь, и подсвечивать в ней нечего.
-    const proseIsRussian = proseCyr >= 3 && proseLatin / Math.max(proseCyr, 1) <= 0.6;
+    const context = buildProseContext(prose);
 
     const add = (value, kind) => {
         const clean = String(value).trim();
@@ -626,22 +740,9 @@ export function findHighlights(text, options = {}) {
     };
 
     for (const segment of segments) {
-        for (const run of exoticRuns(segment.text)) {
-            let value = run.text;
-            // комбинируемый знак сам по себе невидим — прихватываем букву под ним
-            if (/^[\p{M}]+$/u.test(value) && run.start > 0) {
-                const base = [...segment.text.slice(0, run.start)].pop() || '';
-                value = base + value;
-            }
-            add(value, 'foreign-script');
+        for (const issue of scanSuspiciousTokens(segment.text, opts, context)) {
+            add(issue.token, issue.kind);
         }
-
-        if (!opts.flagLatin) continue;
-        const mixed = mixedScriptWords(segment.text);
-        for (const word of mixed) add(word, 'latin-word');
-        if (!proseIsRussian) continue;
-        const rest = stripMixedWords(segment.text, mixed);
-        for (const word of rest.match(LATIN_WORD_RE) || []) add(word, 'latin-word');
     }
 
     return [...found.entries()]
