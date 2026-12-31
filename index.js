@@ -19,7 +19,7 @@ import { ConnectionManagerRequestService } from '../../shared.js';
 import { analyze, findHighlights, removeFlagged, HIT_LABELS, FLAG_LABELS } from './cleaner.js';
 
 const MODULE_NAME = 'st-text-doctor';
-const EXT_VERSION = '0.5.2';
+const EXT_VERSION = '0.5.3';
 const LOG_LIMIT = 20;
 const IGNORE_LIMIT = 300;
 
@@ -1258,3 +1258,25 @@ jQuery(async function () {
 
 // Отладка из консоли
 window.STTextDoctor = { version: EXT_VERSION, analyze, findHighlights, removeFlagged, processMessage, getSettings, highlightRendered, renderBar, runRecentManual };
+
+/* ✦ Selena's Hub — необязательная надстройка: без hub.js всё работает как обычно. */
+(function () {
+    const hook = () => import('./hub.js')
+        .then(() => window.SelenaHub?.register({
+            id: 'st-text-doctor',
+            name: 'ST Text Doctor',
+            icon: '🩺',
+            description: 'Чистит техмусор и подсвечивает латиницу и иероглифы',
+            open: () => {
+                const btn = document.getElementById('std_open_settings');
+                if (btn) {
+                    btn.click();
+                    return true;
+                }
+                return false;
+            },
+        }))
+        .catch(() => { /* хаб недоступен */ });
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', hook, { once: true });
+    else hook();
+})();
