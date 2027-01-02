@@ -14,12 +14,12 @@
  */
 
 import { extension_settings, getContext } from '../../../extensions.js';
-import { saveChatDebounced, saveChat, saveSettingsDebounced, updateMessageBlock, generateQuietPrompt } from '../../../../script.js';
+import { saveChatDebounced, saveChatConditional, syncMesToSwipe, saveSettingsDebounced, updateMessageBlock, generateQuietPrompt } from '../../../../script.js';
 import { ConnectionManagerRequestService } from '../../shared.js';
 import { analyze, findHighlights, removeFlagged, HIT_LABELS, FLAG_LABELS } from './cleaner.js';
 
 const MODULE_NAME = 'st-text-doctor';
-const EXT_VERSION = '0.5.3';
+const EXT_VERSION = '0.5.4';
 const LOG_LIMIT = 20;
 const IGNORE_LIMIT = 300;
 
@@ -276,10 +276,15 @@ async function commitMessage(mesId) {
     const ctx = getContext();
     const message = ctx.chat?.[mesId];
     if (!message) return;
+    // Держим свайпы в согласии с исправленным текстом (ST синхронизирует их до MESSAGE_RECEIVED).
+    try { syncMesToSwipe(mesId); } catch { /* нет свайпов — не страшно */ }
     try {
-        await saveChat({ mesId });
+        // Только через очередь сохранений ST: прямой saveChat() обходил блокировку
+        // и мог писать файл одновременно с автосохранением после генерации,
+        // из-за чего ST 1.20.x ругался на integrity check.
+        await saveChatConditional();
     } catch (err) {
-        console.warn('ST Text Doctor: saveChat не сработал, отложенное сохранение', err);
+        console.warn('ST Text Doctor: saveChatConditional не сработал, отложенное сохранение', err);
         saveChatDebounced();
     }
     updateMessageBlock(mesId, message);
